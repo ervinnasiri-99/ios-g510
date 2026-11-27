@@ -68,7 +68,7 @@ jobs:
 
   xnu-kernel:
     name: XNU Kernel & Payload (macOS Xcode)
-    runs-on: macos-14
+    runs-on: macos-latest
     needs: loader-and-tools
     steps:
       - name: Checkout ios-angelica
@@ -80,13 +80,16 @@ jobs:
           name: angelica-loader-and-tools
           path: out/loader
 
-      - name: Select Xcode 15.x with DriverKit iig
+      - name: Select Xcode with DriverKit iig
         id: xcode
         run: |
+          ls -d /Applications/Xcode*.app || true
           if [ -d "/Applications/Xcode_15.4.app/Contents/Developer" ]; then
             XDEV="/Applications/Xcode_15.4.app/Contents/Developer"
+          elif ls -d /Applications/Xcode_15*.app/Contents/Developer >/dev/null 2>&1; then
+            XDEV="$(ls -d /Applications/Xcode_15*.app/Contents/Developer | tail -n 1)"
           else
-            XDEV="$(ls -d /Applications/Xcode_15*.app/Contents/Developer 2>/dev/null | tail -n 1 || xcode-select -p)"
+            XDEV="$(xcode-select -p)"
           fi
           echo "Selected DEVELOPER_DIR=$XDEV"
           DEVELOPER_DIR="$XDEV" xcrun --find clang iig
