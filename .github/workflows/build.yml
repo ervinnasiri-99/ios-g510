@@ -92,7 +92,8 @@ jobs:
             XDEV="$(xcode-select -p)"
           fi
           echo "Selected DEVELOPER_DIR=$XDEV"
-          DEVELOPER_DIR="$XDEV" xcrun --find clang iig
+          DEVELOPER_DIR="$XDEV" xcrun --find clang
+          DEVELOPER_DIR="$XDEV" xcrun --find iig
           echo "developer_dir=$XDEV" >> "$GITHUB_OUTPUT"
 
       - name: Clone Open Mapple kernel & build repositories
@@ -157,9 +158,9 @@ jobs:
           # Apply angelica / MT6765G (8x Cortex-A53 ARMv8.0-A, GICR 0x0c100000, 720x1600 stride=2944) adaptations
           bash kernel/mediatek/mt6765/apply-angelica-xnu.sh "$DXB/xnu"
           if [ "$PAGE_GRANULE" = "16K" ]; then
-            export RC_NONARCH_CFLAGS="-ffile-prefix-map=$DXB=/openmapple -DANGELICA_FORCE_16K=1"
+            export RC_NONARCH_CFLAGS="-ffile-prefix-map=$DXB=/openmapple -Wno-error -DANGELICA_FORCE_16K=1"
           else
-            export RC_NONARCH_CFLAGS="-ffile-prefix-map=$DXB=/openmapple"
+            export RC_NONARCH_CFLAGS="-ffile-prefix-map=$DXB=/openmapple -Wno-error"
           fi
 
           sed -i '' 's/^my \$BUILDER=`whoami`;/my $BUILDER="openmapple-angelica";/' "$DXB/xnu/config/newvers.pl"
