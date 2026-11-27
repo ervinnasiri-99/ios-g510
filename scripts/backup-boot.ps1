@@ -15,12 +15,14 @@ if ($dev -ne "angelica") {
 }
 
 # Save partition table geometry & chosen bootargs
-adb shell "for p in /dev/block/by-name/*; do name=`$(basename `$p); blk=`$(basename `$(readlink -f `$p)); echo `"`$name -> `$blk start=`$(cat /sys/class/block/`$blk/start 2>/dev/null) size=`$(cat /sys/class/block/`$blk/size 2>/dev/null)`"; done" | Set-Content (Join-Path $outDir "gpt-layout.txt")
+adb shell 'for p in /dev/block/by-name/*; do name=$(basename $p); blk=$(basename $(readlink -f $p)); echo "$name=$blk start=$(cat /sys/class/block/$blk/start 2>/dev/null) size=$(cat /sys/class/block/$blk/size 2>/dev/null)"; done' | Set-Content (Join-Path $outDir "gpt-layout.txt")
 adb shell "tr '\0' '\n' < /proc/device-tree/chosen/bootargs" | Set-Content (Join-Path $outDir "bootargs.txt")
 
 # Check if root shell (`su -c`) is available on the custom Android 14 ROM to dump raw boot/dtbo/vbmeta
-$uid = (adb shell "su -c id -u" 2>$null)
-if ($uid -and $uid.Trim() -eq "0") {
+$ErrorActionPreference = "Continue"
+$uid = (adb shell "su -c id -u" 2>$null | Out-String).Trim()
+$ErrorActionPreference = "Stop"
+if ($LASTEXITCODE -eq 0 -and $uid -eq "0") {
     Write-Host "Root access available via su; pulling read-only backups of boot (p33), dtbo (p35), vbmeta (p39), lk (p31)..."
     foreach ($part in @("boot", "dtbo", "vbmeta", "lk")) {
         $remoteTmp = "/sdcard/angelica_backup_$part.img"

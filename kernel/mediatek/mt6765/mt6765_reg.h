@@ -44,6 +44,9 @@
 #define MT6765_BOOT_FASTBOOT_NIBBLE 0x03U
 
 /* Core SoC MMIO Peripherals */
+#define MT6765_GICD_BASE            0x0C000000ULL /* GICv3 Distributor (size 0x40000) */
+#define MT6765_GICR_BASE            0x0C100000ULL /* GICv3 Redistributor (size 0x200000, verified via DT!) */
+#define MT6765_VTIMER_INTID         27U           /* PPI 11 -> INTID 27 */
 #define MT6765_PWRAP_BASE           0x1000D000ULL /* MT6357 PMIC wrapper */
 #define MT6765_KPD_BASE             0x10010000ULL /* Volume keypad */
 #define MT6765_SPI3_BASE            0x11013000ULL /* FocalTech FT8632 touch (spi3.0) */
