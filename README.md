@@ -19,7 +19,7 @@ Native XNU / iOS 16.5–16.7.16 dual-boot port for the **Xiaomi Redmi 9C** (`ang
 | **GPU** | Imagination PowerVR Rogue GE8320 |
 | **Wi-Fi / BT** | MediaTek CONNSYS `0x6765` (`gen4m`) + `MT6631` (`wifi@18000000`, FW `CERVINO_SOC1_0_E1_ASIC`) |
 | **Audio** | MediaTek AFE (`audio@11220000`) + `MT6357` codec (guarded at -20 dB via `speaker_guard`) |
-| **Reset / Log** | MTK `toprgu` (`0x10007000`); early eMMC log at `flashinfo` (`mmcblk0p43`, LBA `0x3a361df`) & `ramoops` (`0x47c90000`) |
+| **Reset / Log** | MTK `toprgu` (`0x10007000`); early eMMC log at `flashinfo` (`mmcblk0p43`, LBA `0x3a35fdf`) & `ramoops` (`0x47c90000`) |
 
 ## Repository Layout
 

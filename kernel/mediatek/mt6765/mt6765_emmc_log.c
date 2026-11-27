@@ -3,7 +3,7 @@
  * Early XNU polled-PIO eMMC serial/panic ring logger for Xiaomi Redmi 9C (angelica).
  *
  * `angelica` has no exposed external UART pads without board rework, so early XNU boot
- * and panic lines are written into the `flashinfo` partition (`mmcblk0p43`, LBA 0x3a361df,
+ * and panic lines are written into the `flashinfo` partition (`mmcblk0p43`, LBA 0x3a35fdf,
  * 28,672 sectors) via MSDC0 (`0x11230000`) CMD24 single-block PIO writes, and decoded on
  * the host with `angelica-tool emmc-log`.
  */
@@ -43,7 +43,7 @@ static inline void mmio_write32(volatile uint8_t *base, uint32_t off, uint32_t v
 }
 
 static int msdc0_write_sector_pio(volatile uint8_t *msdc0_virt, uint64_t lba, const uint8_t *buf512) {
-    /* Strict 32 GB angelica partition fence: NEVER write outside flashinfo [0x3a361df, +0x7000) */
+    /* Strict 32 GB angelica partition fence: NEVER write outside flashinfo [0x3a35fdf, +0x7000) */
     if (lba < ANGELICA_EMMC_LOG_FIRST_LBA ||
         lba >= (ANGELICA_EMMC_LOG_FIRST_LBA + ANGELICA_EMMC_LOG_SECTORS) ||
         lba >= ANGELICA_EMMC_TOTAL_LBAS) {

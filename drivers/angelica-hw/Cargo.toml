@@ -7,8 +7,3 @@ description = "no_std Rust hardware driver core for Xiaomi Redmi 9C (angelica / 
 
 [lib]
 crate-type = ["staticlib", "rlib"]
-
-[profile.release]
-opt-level = 2
-panic = "abort"
-lto = "thin"

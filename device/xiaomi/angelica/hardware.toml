@@ -83,7 +83,7 @@ dualboot_tail_gib = 14
 
 [storage.partitions.flashinfo]
 block_dev = "mmcblk0p43"
-first_lba = 61038559 # 0x3a361df — used for early XNU eMMC crash/serial log
+first_lba = 61038559 # 0x3a35fdf — used for early XNU eMMC crash/serial log
 sectors = 32768      # 16 MiB (use 0x7000 sectors to leave tail clear)
 emmc_log_sectors = 28672
 

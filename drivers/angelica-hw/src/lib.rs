@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! `#![no_std]` Rust driver state machines and hardware helpers for Xiaomi Redmi 9C (`angelica`).
+//! `#![cfg_attr(target_os = "none", no_std)]` Rust driver state machines and hardware helpers for Xiaomi Redmi 9C (`angelica`).
 //! Exposed via thin C-ABI entry points (`include/angelica_hw.h`) for `mtkloader` and XNU/IOKit shims.
 
-#![no_std]
+#![cfg_attr(target_os = "none", no_std)]
 
 use core::ptr::{read_volatile, write_volatile};
 
