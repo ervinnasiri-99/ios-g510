@@ -1,0 +1,13 @@
+# Proprietary firmware blobs required at runtime / boot-staging for Xiaomi Redmi 9C (angelica).
+# Extracted locally from your own device via `angelica-tool fw-extract` into `firmware-extracted/` (git-ignored).
+# NEVER commit extracted binary blobs to this repository.
+
+# MediaTek CONNSYS Gen4m Wi-Fi / BT / WMT (MT6765 + MT6631, CERVINO_SOC1_0_E1_ASIC)
+/vendor/firmware/WIFI_RAM_CODE_6765
+/vendor/firmware/soc1_0_ram_wifi_e1_hdr.bin
+/vendor/firmware/soc1_0_ram_bt_e1_hdr.bin
+/vendor/firmware/soc1_0_patch_mcu_e1_hdr.bin
+/vendor/etc/wifi/WIFI_CFG_SRC_6765
+
+# FocalTech FT8632 SPI3 Touch Firmware (if packaged separately from vendor kernel/module)
+/vendor/firmware/focaltech_ts_fw.bin

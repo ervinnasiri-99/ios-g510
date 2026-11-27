@@ -1,0 +1,14 @@
+[package]
+name = "angelica-hw"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "no_std Rust hardware driver core for Xiaomi Redmi 9C (angelica / MT6765): TopRGU reset/watchdog, FocalTech FT8632 SPI touch parser, and VideoToolbox hvcC SPS helper"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[profile.release]
+opt-level = 2
+panic = "abort"
+lto = "thin"

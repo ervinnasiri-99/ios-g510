@@ -1,0 +1,116 @@
+# Verified hardware map read via ADB from Xiaomi Redmi 9C (M2006C3MG / angelica_global)
+# Consumed by `angelica-tool hw-check` and `angelica-tool adt` (zero guesswork).
+
+[device]
+brand = "Xiaomi"
+market_name = "Redmi 9C"
+model = "M2006C3MG"
+codename = "angelica"
+board_family = "blossom"
+soc = "MT6765G"
+dt_compatible = "mediatek,MT6765"
+arch = "arm64"
+cpu_cores = 8
+cpu_part = "0xd03" # ARM Cortex-A53 r0p4 (4x 2.3 GHz + 4x 1.8 GHz)
+
+[memory]
+dram_base = 0x40000000
+dram_size = 0xc0000000 # 3 GiB (3,221,225,472 bytes: 0x40000000..0xFFFFFFFF)
+
+# Critical reserved regions read from /proc/device-tree/reserved-memory/*
+[[memory.reserved]]
+name = "ram_console"
+base = 0x47c80000
+size = 0x00010000
+
+[[memory.reserved]]
+name = "ramoops_pstore"
+base = 0x47c90000
+size = 0x000e0000
+
+[[memory.reserved]]
+name = "atf_reserved"
+base = 0x47d80000
+size = 0x00050000
+
+[[memory.reserved]]
+name = "lk_framebuffer"
+base = 0x7ec50000
+size = 0x00fb0000
+
+[[memory.reserved]]
+name = "tee_secmem"
+base = 0x7fc00000
+size = 0x00200000
+
+[display]
+controller = "mediatek,dsi0"
+mmio_base = 0x14014000
+fb_base = 0x7ec50000
+fb_size = 0x00fb0000
+width = 720
+height = 1600
+aligned_width = 736
+stride_bytes = 2944
+bpp = 32
+refresh_hz = 60
+format = "BGRA8888"
+
+[storage]
+type = "emmc"
+controller = "mediatek,mt6765-msdc"
+mmio_base = 0x11230000
+chip_name = "BJTD4R"
+manfid = 0x15
+sector_bytes = 512
+total_sectors = 61071360 # 31.27 GB
+
+[storage.partitions.boot]
+block_dev = "mmcblk0p33"
+first_lba = 2855936
+sectors = 131072 # 64 MiB
+
+[storage.partitions.super]
+block_dev = "mmcblk0p38"
+first_lba = 3047424
+sectors = 9437184 # 4.5 GiB
+
+[storage.partitions.userdata]
+block_dev = "mmcblk0p41"
+first_lba = 13385728
+sectors = 47564767 # last_lba = 60950494 (~22.68 GiB)
+dualboot_tail_gib = 14
+
+[storage.partitions.flashinfo]
+block_dev = "mmcblk0p43"
+first_lba = 61038559 # 0x3a361df — used for early XNU eMMC crash/serial log
+sectors = 32768      # 16 MiB (use 0x7000 sectors to leave tail clear)
+emmc_log_sectors = 28672
+
+[input.touch]
+vendor = "FocalTech"
+driver = "fts_ts"
+ic_id = 0x8632
+fw_version = 0xa5
+bus = "spi3.0"
+spi_mmio_base = 0x11013000
+reset_gpio = 503
+int_gpio = 329
+irq = 17
+max_points = 10
+
+[input.buttons]
+kpd_mmio_base = 0x10010000
+pwrap_mmio_base = 0x1000d000
+pmic = "MT6357"
+
+[peripherals]
+toprgu_wdt_base = 0x10007000
+audio_afe_base = 0x11220000
+audio_sram_base = 0x11221000
+gpu_rogue_base = 0x13000000
+wifi_connsys_base = 0x18000000
+wifi_chip_id = 0x6765
+rf_companion = "MT6631"
+wifi_gen = "gen4m"
+wifi_fw_tag = "CERVINO_SOC1_0_E1_ASIC"

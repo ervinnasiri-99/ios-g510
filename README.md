@@ -1,62 +1,33 @@
-# Open Mapple manifest
+# ios-angelica — iOS on Xiaomi Redmi 9C (`angelica` / `M2006C3MG`)
 
-The [repo](https://gerrit.googlesource.com/git-repo) manifest for [Open Mapple](https://open-mapple.pages.dev):
-it checks out every repository the build needs, at the right place in one tree.
+Native XNU / iOS 16.5–16.7.16 dual-boot port for the **Xiaomi Redmi 9C** (`angelica`, `M2006C3MG`, MediaTek Helio G35 `MT6765G`), built on the **Open Mapple** MediaTek kernel & `mtkloader` architecture with `MT6765` SoC/eMMC bring-up components.
 
-## Get the source
+- **iOSOnAnd Tracker:** https://hackios.appaiproxy.com/device/redmi-9c
+- **Boot Mode:** Dual-boot (`lk-chain` via `mtkloader` in `boot` `mmcblk0p33` + non-destructive SplitBoot slice in `userdata` `mmcblk0p41`, keeping Android 14 intact)
+- **Language Policy:** All new host tools, boot/ADT utilities, daemons, and standalone driver state machines are written in **Rust** (`tools/angelica-tool` + `#![no_std]` staticlibs). C/C++ is used strictly for XNU kernel internals, IOKit C++ `IOService` shims, and upstream patches. No Python ships or runs on the device.
 
-```sh
-mkdir open-mapple && cd open-mapple
-repo init -u https://github.com/open-mapple/manifest -b main
-repo sync
-```
+## Verified Target Hardware (`M2006C3MG` / `angelica_global`)
 
-The manifest names the other repositories relative to itself, so they come over the same protocol you used
-here (HTTPS or SSH).
+| Component | Hardware Detail |
+| :--- | :--- |
+| **SoC** | MediaTek Helio G35 (`MT6765G`, `mediatek,MT6765`), 8× Cortex-A53 (`arm64`) |
+| **RAM** | 3 GiB LPDDR4X (`0x40000000..0xFFFFFFFF`) |
+| **Storage** | 32 GB eMMC 5.1 (`11230000.mmc`, Samsung `BJTD4R`, `61,071,360` sectors × 512 B) |
+| **Display** | 6.53" IPS `720 × 1600` @ 60 Hz (`dsi0@14014000`, FB `0x7ec50000`, `stride = 2944` B) |
+| **Touch** | FocalTech `FT8632` (`IC ID 0x8632`, FW `0xa5`) on `spi3.0` (`11013000.spi`, rst `503`, int `329`, irq `17`) |
+| **Buttons** | `mtk-kpd` (`10010000.kp`, Vol-) + `MT6357` PMIC keys (`1000d000.pwrap`, Power / Vol+) |
+| **GPU** | Imagination PowerVR Rogue GE8320 |
+| **Wi-Fi / BT** | MediaTek CONNSYS `0x6765` (`gen4m`) + `MT6631` (`wifi@18000000`, FW `CERVINO_SOC1_0_E1_ASIC`) |
+| **Audio** | MediaTek AFE (`audio@11220000`) + `MT6357` codec (guarded at -20 dB via `speaker_guard`) |
+| **Reset / Log** | MTK `toprgu` (`0x10007000`); early eMMC log at `flashinfo` (`mmcblk0p43`, LBA `0x3a361df`) & `ramoops` (`0x47c90000`) |
 
-## Groups
+## Repository Layout
 
-| Group | What it adds | How |
-| --- | --- | --- |
-| `default` | everything needed to build a phone | always |
-| `gpu` | the Metal driver and the pinned Mesa release | part of `default` |
-| `splitboot` | the dual boot installer | `repo init ... -g default,splitboot` |
-| `qcom` | the Qualcomm kernel and devices (sweet, sunfish): build-only, not yet booted by anyone | `repo init ... -g default,qcom` |
-| `private` | the Mapple app and the release assembler, not public: without them the build takes Mapple.app from the release | maintainers only |
+- `device/xiaomi/angelica/` — Board config (`device.conf`, `hardware.toml`, `proprietary-files.txt`)
+- `kernel/mediatek/mt6765/` — `MT6765` SoC register map, `toprgu` watchdog, eMMC log console & MSDC glue
+- `drivers/` — `#![no_std]` Rust driver logic (`ft8632-touch`, `toprgu-wdt`) + thin C/IOKit shims
+- `tools/angelica-tool/` — Unified Rust CLI workspace (ADT builder, eMMC/ramoops log reader, ADB firmware extractor, `boot.img` packer, sparse image & IM4P helpers adapted from MIT `op10tool` & `oneios-tool`)
 
-## The tree
+## Credits & Licenses
 
-| Path | Repository | What it holds |
-| --- | --- | --- |
-| `build/mapple` | mapple_build | `envsetup`, `lunch`, `mka`, the iOS download, image and zip packaging |
-| `vendor/mapple` | mapple_vendor | shared configuration (pinned downloads), credits |
-| `kernel/mediatek/common` | xnu_kernel_mediatek_common | XNU for MediaTek phones |
-| `kernel/mediatek/mt6781` | xnu_kernel_mediatek_mt6781 | the MT6781 layer of the kernel |
-| `device/realme/spaced` | xnu_device_realme_spaced | the realme 8i |
-| `mapple/loader` | mapple_loader | the boot loader, shim and boot menu |
-| `mapple/userland` | mapple_userland | programs that run on the phone |
-| `mapple/manager` | mapple_manager | Mapple, the app on the phone (group `private`) |
-| `mapple/assembler` | mapple_assembler | mapple-assemble, which puts a release together on the user's computer (group `private`) |
-| `mapple/gpu/mali` | mapple_gpu_mali | the Metal driver for Mali GPUs |
-| `mapple/splitboot` | mapple_splitboot | SplitBoot, the dual boot (group `splitboot`) |
-| `kernel/qcom/common` | xnu_kernel_qcom_common | XNU for Qualcomm phones (group `qcom`) |
-| `kernel/qcom/sm7150` | xnu_kernel_qcom_sm7150 | the SM7150 layer of the kernel (group `qcom`) |
-| `device/xiaomi/sweet` | xnu_device_xiaomi_sweet | the Redmi Note 10 Pro (group `qcom`) |
-| `device/google/sunfish` | xnu_device_google_sunfish | the Pixel 4a (group `qcom`) |
-| `external/mesa` | Mesa | Panfrost and the Valhall compiler, at a pinned tag |
-
-## Build
-
-```sh
-. build/envsetup.sh
-lunch mapple_spaced_single-userdebug
-mka mapple
-```
-
-What you need, the products and every target are in the [build guide](https://open-mapple.pages.dev/build).
-To install a release instead, see the [install guide](https://open-mapple.pages.dev/install).
-
-## Licence
-
-This repository is MIT. Every other repository has its own `LICENSE` and `NOTICE`; the
-[credits page](https://open-mapple.pages.dev/credits) lists the projects Open Mapple builds on.
+See [CREDITS.md](CREDITS.md) for upstream attributions and licenses. Vendor firmware and Apple IPSW files are never committed to this repository.

@@ -1,0 +1,23 @@
+# iOSOnAnd tracker secrets & local queue (never commit tokens or CLI)
+.env
+.env.*
+cli.mjs
+TRACKER_QUEUE.md
+
+# Rust & build outputs
+/target/
+**/target/
+/out/
+/build/
+
+# Local device backups, IPSWs & extracted vendor firmware (never commit proprietary blobs)
+/backups/
+/firmware-extracted/
+*.ipsw
+*.dmg
+*.im4p
+*.img
+*.bin
+!trusted-key.pub.bin
+local.toml
+unixnu.local.toml

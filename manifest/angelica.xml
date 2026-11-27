@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Open Mapple + MT6765 repo manifest for Xiaomi Redmi 9C (angelica / M2006C3MG).
+  Pulls upstream MIT/APSL MediaTek common kernel, mtkloader, SplitBoot, and BSD-2 NativeMsdc.
+-->
+<manifest>
+  <remote name="open-mapple" fetch="https://github.com/open-mapple/" />
+  <remote name="github" fetch="https://github.com/" />
+  <default remote="open-mapple" revision="main" sync-j="4" />
+
+  <project name="mapple_build" path="build/mapple" />
+  <project name="xnu_kernel_mediatek_common" path="kernel/mediatek/common" />
+  <project name="mapple_loader" path="mapple/loader" />
+  <project name="mapple_splitboot" path="mapple/splitboot" />
+  <project name="mouseos/NativeMsdc" remote="github" path="external/NativeMsdc" />
+</manifest>
