@@ -27,7 +27,7 @@ def devices(a, ph, phandle, gic_ph, ecid, flags):
         a.HID_CSMR_VOLUME_UP,
         a.HID_CSMR_VOLUME_DOWN,
     )
-    eint_ph = phandle()
+    eint_ph = next(phandle)
     return [
         node('emmc-log', [
             ph(),
