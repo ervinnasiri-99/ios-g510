@@ -8,6 +8,7 @@ XNU_DIR="${1:?usage: apply-angelica-xnu.sh <path-to-xnu-tree>}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cp "$SCRIPT_DIR/mtk_msdc_patch.h" "$XNU_DIR/bsd/dev/mtk_msdc_patch.h"
 cp "$SCRIPT_DIR/FT8632Touch.cpp" "$XNU_DIR/iokit/Kernel/arm/hid/FT8632Touch.cpp"
+cp "$SCRIPT_DIR/angelica_lse_emu.h" "$XNU_DIR/osfmk/arm64/angelica_lse_emu.h"
 
 echo "== Patching XNU tree at $XNU_DIR for MT6765G (8x Cortex-A53 ARMv8.0-A, 4K pages, 720x1600 FB) =="
 
@@ -333,6 +334,20 @@ avm.write_text(avmtxt, encoding="utf-8")
 sleh = xnu / "osfmk/arm64/sleh.c"
 slehtxt = sleh.read_text(encoding="utf-8")
 slehtxt = '#include <arm64/early_console.h>\n' + slehtxt
+old_uncat = """\tCOPYIN(get_saved_state_pc(state), (char *)&instr, sizeof(instr));"""
+new_uncat = """\tCOPYIN(get_saved_state_pc(state), (char *)&instr, sizeof(instr));
+#if defined(MT6765_ANGELICA)
+\tif (angelica_emulate_el0_insn(state, instr)) {
+\t\treturn;
+\t}
+#endif"""
+assert old_uncat in slehtxt, "handle_uncategorized COPYIN pattern not matched in sleh.c"
+slehtxt = slehtxt.replace(
+    "static void\nhandle_uncategorized(arm_saved_state_t *state)",
+    "#include \"angelica_lse_emu.h\"\n\nstatic void\nhandle_uncategorized(arm_saved_state_t *state)",
+    1,
+)
+slehtxt = slehtxt.replace(old_uncat, new_uncat, 1)
 old_sync = """\tASSERT_CONTEXT_SANITY(context);
 
 \ttask_vtimer_check(thread);"""
