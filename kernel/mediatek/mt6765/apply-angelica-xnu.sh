@@ -463,10 +463,10 @@ assert old_sp1 in slehtxt, "sleh_synchronous_sp1 pattern not matched"
 slehtxt = slehtxt.replace(old_sp1, new_sp1, 1)
 sleh.write_text(slehtxt, encoding="utf-8")
 
-# 8. osfmk/arm64/arm_init.c:
+# 8. osfmk/arm/arm_init.c:
 #    Keep the early framebuffer console available through the post-kprintf bootstrap and mark
 #    the boundary between major initialization calls so a reset can be localized on-device.
-arm_init = xnu / "osfmk/arm64/arm_init.c"
+arm_init = xnu / "osfmk/arm/arm_init.c"
 armtxt = arm_init.read_text(encoding="utf-8")
 old_arm_console = """\tearly_console_mark(20, "kprintf startup complete");
 \tif (serial_exists) {
