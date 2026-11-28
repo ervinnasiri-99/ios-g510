@@ -1,0 +1,82 @@
+name: Build iOS 16.7.16 RootFS (angelica Dual-Boot)
+
+on:
+  workflow_dispatch:
+    inputs:
+      root_size:
+        description: "HFS+ iOS root volume size (e.g. 10g for 32GB Redmi 9C dual-boot)"
+        required: false
+        default: "10g"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-iosroot:
+    name: Build Full iOS 16.7.16 HFS+ RootFS (macOS)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout ios-angelica
+        uses: actions/checkout@v4
+
+      - name: Install GNU rsync & zstd
+        run: brew install rsync zstd
+
+      - name: Clone Open Mapple build & vendor configs
+        run: |
+          mkdir -p work/open-mapple/build work/open-mapple/vendor out/iosroot
+          git clone --depth 1 https://github.com/open-mapple/mapple_build.git work/open-mapple/build/mapple
+          git clone --depth 1 https://github.com/open-mapple/mapple_vendor.git work/open-mapple/vendor/mapple
+
+      - name: Download official iOS 16.7.16 (20H392) IPSW from Apple CDN
+        run: |
+          set -euo pipefail
+          CONF="work/open-mapple/vendor/mapple/config/common.conf"
+          IPSW_URL=$(sed -n 's/^ipsw_url	//p' "$CONF" | head -n 1)
+          IPSW_SHA=$(sed -n 's/^ipsw_sha256	//p' "$CONF" | head -n 1)
+          echo "Downloading $IPSW_URL ..."
+          curl -fL --retry 3 -o /tmp/ios16.7.16.ipsw "$IPSW_URL"
+          GOT_SHA=$(shasum -a 256 /tmp/ios16.7.16.ipsw | awk '{print $1}')
+          echo "IPSW SHA-256: $GOT_SHA"
+          [ "$GOT_SHA" = "$IPSW_SHA" ] || { echo "SHA mismatch! expected $IPSW_SHA"; exit 1; }
+
+      - name: Build full iOS 16.7.16 HFS+ volume & apply software-GPU SpringBoard tweaks
+        env:
+          ROOT_SIZE: ${{ inputs.root_size || '10g' }}
+        run: |
+          set -euo pipefail
+          BM="work/open-mapple/build/mapple"
+          sudo bash "$BM/tools/mkiosroot-macos.sh" /tmp/ios16.7.16.ipsw out/iosroot/iosroot.img "$ROOT_SIZE"
+          rm -f /tmp/ios16.7.16.ipsw
+
+          # Apply CPU-rendering / non-Metal SpringBoard tweaks (CUIAllowHardwareRendering=NO, Autobahn=off)
+          DEV=$(sudo hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage out/iosroot/iosroot.img | awk 'NR==1{print $1}')
+          mkdir -p /tmp/iosroot-mnt
+          sudo mount_hfs -o nobrowse "$DEV" /tmp/iosroot-mnt
+          sudo python3 "$BM/tools/root-tweaks-gpu-none.py" /tmp/iosroot-mnt
+          df -h /tmp/iosroot-mnt
+          sudo umount /tmp/iosroot-mnt
+          sudo fsck_hfs -f -n "/dev/r${DEV#/dev/}"
+          sudo hdiutil detach "$DEV"
+
+      - name: Convert HFS+ root to Android sparse image (allocated blocks only) & compress
+        run: |
+          set -euo pipefail
+          BM="work/open-mapple/build/mapple"
+          python3 "$BM/tools/rootranges.py" out/iosroot/iosroot.img out/iosroot/iosroot.simg out/iosroot/iosroot.ranges
+          rm -f out/iosroot/iosroot.img
+          zstd -T0 -9 --rm out/iosroot/iosroot.simg -o out/iosroot/iosroot.simg.zst
+          (cd out/iosroot && shasum -a 256 iosroot.simg.zst iosroot.ranges | tee SHA256SUMS.iosroot)
+          ls -lh out/iosroot/
+
+      - name: Upload iOS 16.7.16 dual-boot rootfs artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: angelica-ios16.7.16-rootfs
+          path: |
+            out/iosroot/iosroot.simg.zst
+            out/iosroot/iosroot.ranges
+            out/iosroot/SHA256SUMS.iosroot
+          retention-days: 7
+          if-no-files-found: error
