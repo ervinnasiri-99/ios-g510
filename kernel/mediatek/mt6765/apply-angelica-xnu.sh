@@ -68,12 +68,10 @@ vmptxt = vmptxt.replace(
 )
 vmp.write_text(vmptxt, encoding="utf-8")
 
-# 5. iokit/DriverKit/IORPC.h:
-#    Xcode 16+/26's `iig` emits `.kernelContent` in `IORPC` designated initializers and dispatches
-#    (added in newer upstream Apple XNU under `#ifdef KERNEL`). Add `kernelContent` so modern Xcode
-#    `iig` compiles `xnu-8796.141.3` cleanly without requiring legacy Xcode 15.4.
-iorpc = xnu / "iokit/DriverKit/IORPC.h"
-iotxt = iorpc.read_text(encoding="utf-8")
+# 5. iokit/DriverKit/IORPC.h AND iokit/IOKit/IORPC.h:
+#    Both headers share the `#ifndef _IORPC_H` guard (`IOKit/IORPC.h` is included first in kernel TUs!).
+#    Xcode 16+/26's `iig` emits `.kernelContent` in `IORPC` designated initializers and dispatches.
+#    Add `kernelContent` to BOTH headers so modern Xcode `iig` compiles `xnu-8796.141.3` cleanly.
 target_iorpc = """struct IORPC {
 \tIORPCMessageMach * message;
 \tIORPCMessageMach * reply;
@@ -87,8 +85,11 @@ replacement_iorpc = """struct IORPC {
 \tuint32_t           replySize;
 \tIORPCMessage     * kernelContent;
 };"""
-assert target_iorpc in iotxt, "unexpected struct IORPC layout in IORPC.h"
-iorpc.write_text(iotxt.replace(target_iorpc, replacement_iorpc, 1), encoding="utf-8")
+for rel_iorpc in ("iokit/DriverKit/IORPC.h", "iokit/IOKit/IORPC.h"):
+    iorpc = xnu / rel_iorpc
+    iotxt = iorpc.read_text(encoding="utf-8")
+    assert target_iorpc in iotxt, f"unexpected struct IORPC layout in {rel_iorpc}"
+    iorpc.write_text(iotxt.replace(target_iorpc, replacement_iorpc, 1), encoding="utf-8")
 
 print("Successfully applied MT6765G / angelica patches to XNU tree.")
 PY
