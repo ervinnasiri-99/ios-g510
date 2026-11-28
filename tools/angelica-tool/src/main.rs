@@ -866,7 +866,6 @@ fn cmd_payload_prep(
     let kver = b"mapple-mt6765-angelica\0";
     let xnup = pack_xnup(&[
         ("kernel.ver", kver),
-        ("kernel", &kernel),
         ("shim", &shim),
         ("xnu", &xnu),
     ]);

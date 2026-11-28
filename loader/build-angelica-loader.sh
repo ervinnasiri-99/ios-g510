@@ -116,6 +116,144 @@ ltxt = ltxt.replace(
     "if ((uint64_t)pi.xnu + pi.xnu_size > rd || end > lk_dtb)",
     "if ((uint64_t)pi.xnu + pi.xnu_size > rd || (rd < lk_dtb && end > lk_dtb))",
 )
+
+# Dynamically locate LK's active OVL0 framebuffer layer (0..3) instead of assuming realme 8i layer 1
+old_disp = """static uint64_t fb_base;
+static uint32_t fb_pitch;
+
+/* LK's layer as OVL0 scans it, if it is where LK said; LK's values otherwise. */
+static void display_find(void)
+{
+\tuint32_t addr = rd32(OVL0_BASE + OVL_FB(OVL_L0_ADDR));
+\tuint32_t pitch = rd32(OVL0_BASE + OVL_FB(OVL_L0_PITCH)) & 0xffff;
+
+\tfb_base = LK_FB_BASE;
+\tfb_pitch = LK_FB_PITCH;
+\tif (addr >= LK_FB_BASE && addr < LK_FB_BASE + LK_FB_SIZE && pitch >= PANEL_W * 4 && pitch <= LK_FB_PITCH_MAX) {
+\t\tfb_base = addr;
+\t\tfb_pitch = pitch;
+\t}
+}
+
+/* Opaque pixels only from here on: XNU's console writes alpha 0. */
+static void display_alpha_off(void)
+{
+\tuint32_t con = rd32(OVL0_BASE + OVL_FB(OVL_L0_CON));
+\twr32(OVL0_BASE + OVL_FB(OVL_L0_CON), con & ~(1u << 8));
+\tout("OVL0 layer CON ");
+\tout_hex(con);
+\tout(" -> ");
+\tout_hex(rd32(OVL0_BASE + OVL_FB(OVL_L0_CON)));
+
+\t/*
+\t * LK composes two layers: layer 0 is the picture, and layer 3 is its own overlay with the
+\t * warning it prints on an unlocked phone ("Orange State: your device has been unlocked"),
+\t * from a buffer of its own. Nothing of iOS writes to that buffer, so the words stayed on
+\t * top of the home screen. Leave the overlay's layers out of what the hardware composes.
+\t */
+\tuint32_t src = rd32(OVL0_BASE + OVL_SRC_CON);
+\twr32(OVL0_BASE + OVL_SRC_CON, src & (1u << OVL_FB_LAYER));"""
+
+new_disp = """static uint64_t fb_base;
+static uint32_t fb_pitch;
+static uint32_t ovl_fb_layer = 0;
+#undef OVL_FB
+#define OVL_FB(reg) ((reg) + 0x20u * ovl_fb_layer)
+
+/* Dynamically scan OVL0 layers 0..3 for LK's active 0x7ec50000 framebuffer layer on MT6765. */
+static void display_find(void)
+{
+\tuint32_t src = rd32(OVL0_BASE + OVL_SRC_CON);
+\tfb_base = LK_FB_BASE;
+\tfb_pitch = LK_FB_PITCH;
+\tfor (uint32_t l = 0; l < 4u; l++) {
+\t\tif (!(src & (1u << l)))
+\t\t\tcontinue;
+\t\tuint32_t addr = rd32(OVL0_BASE + OVL_L0_ADDR + 0x20u * l);
+\t\tuint32_t pitch = rd32(OVL0_BASE + OVL_L0_PITCH + 0x20u * l) & 0xffffu;
+\t\tif (addr >= LK_FB_BASE && addr < LK_FB_BASE + LK_FB_SIZE && pitch >= PANEL_W * 4 && pitch <= LK_FB_PITCH_MAX) {
+\t\t\tovl_fb_layer = l;
+\t\t\tfb_base = addr;
+\t\t\tfb_pitch = pitch;
+\t\t\treturn;
+\t\t}
+\t}
+}
+
+/* Opaque pixels only from here on: XNU's console writes alpha 0. */
+static void display_alpha_off(void)
+{
+\tuint32_t con = rd32(OVL0_BASE + OVL_FB(OVL_L0_CON));
+\twr32(OVL0_BASE + OVL_FB(OVL_L0_CON), con & ~(1u << 8));
+\tout("OVL0 layer CON ");
+\tout_hex(con);
+\tout(" -> ");
+\tout_hex(rd32(OVL0_BASE + OVL_FB(OVL_L0_CON)));
+
+\tuint32_t src = rd32(OVL0_BASE + OVL_SRC_CON);
+\tif (src & (1u << ovl_fb_layer))
+\t\twr32(OVL0_BASE + OVL_SRC_CON, src & (1u << ovl_fb_layer));"""
+
+assert old_disp in ltxt, "display_find/display_alpha_off block not matched in mtkloader.c"
+ltxt = ltxt.replace(old_disp, new_disp, 1)
+
+# Baseline-relative Volume Down detector on mtk-kpd (0x10010004..0x10010008) with big on-screen banner:
+# holding Vol- during LK enters Fastboot on Xiaomi, so at mtkloader entry all keypad lines are unpressed (`idle`).
+old_vol = """static int volume_down_held(const char *what)
+{
+\tuint32_t run = 0;
+
+\tout("hold volume down now for ");
+\tout(what);
+\tout(" (3 s)\\n");
+\tfor (uint32_t t = 0; t < 30; t++) {
+\t\trun = (rd32(0x10010004ULL) & (1u << 1)) ? 0 : run + 1;
+\t\tif (run == 3) {
+\t\t\treturn 1;
+\t\t}
+\t\tdbg_delay_ms(100);
+\t}
+\treturn 0;
+}"""
+
+new_vol = """static int volume_down_held(const char *what)
+{
+\tuint32_t run = 0;
+\tuint32_t idle1 = rd32(0x10010004ULL), idle2 = rd32(0x10010008ULL);
+
+\tout("press Volume Down now for ");
+\tout(what);
+\tout(" (5 s), KP_MEM1=");
+\tout_hex(idle1);
+\tout("\\n");
+\tfb_rect(0, 560, PANEL_W, 180, 0xff102040u);
+\tfbc.scale = 2;
+\tfbc.x = 24;
+\tfbc.y = 600;
+\tfbc.fg = 0xff40ff40u;
+\tfor (const char *c = "Press VOL- now for iOS/XNU (5s)"; *c; c++)
+\t\tfbcon_putc(*c);
+\tfbc.x = 24;
+\tfbc.y = 660;
+\tfbc.fg = 0xffffffffu;
+\tfor (const char *c = "No key = boot Android 14"; *c; c++)
+\t\tfbcon_putc(*c);
+\tfbc.scale = 1;
+
+\tfor (uint32_t t = 0; t < 50; t++) {
+\t\tuint32_t down1 = idle1 & ~rd32(0x10010004ULL);
+\t\tuint32_t down2 = idle2 & ~rd32(0x10010008ULL);
+\t\trun = (down1 || down2) ? run + 1 : 0;
+\t\tif (run >= 2) {
+\t\t\treturn 1;
+\t\t}
+\t\tdbg_delay_ms(100);
+\t}
+\treturn 0;
+}"""
+
+assert old_vol in ltxt, "volume_down_held block not matched in mtkloader.c"
+ltxt = ltxt.replace(old_vol, new_vol, 1)
 open(p_ldr, "w", encoding="utf-8").write(ltxt)
 PY
 
