@@ -521,5 +521,43 @@ assert old_lun_loop in utxt, "mtk_ufs.c LUN loop not matched"
 utxt = utxt.replace(old_lun_loop, new_lun_loop, 1)
 mtkufs.write_text(utxt, encoding="utf-8")
 
+# 13. iokit/Kernel/arm/MT6358PMIC.h & MTKPwrap.cpp:
+#     Adapt MT6358/MT6366 PMIC wrapper & PSC key interrupt register offsets for MT6765G + MT6357:
+#       - PWRAP_INIT_DONE2 = 0x0a0 (MT6765)
+#       - MT6357_TOPSTATUS = 0x024 (was 0x028)
+#       - MT6357 PSC group: con0 = 0x090e, sta0 = 0x091a (was 0x0910 / 0x091c)
+#       - Skip MT6781-only cpufreq/audio/scp/cam probes inside MTKPwrap::start on MT6765_ANGELICA.
+pmich = xnu / "iokit/Kernel/arm/MT6358PMIC.h"
+pmichtxt = pmich.read_text(encoding="utf-8")
+assert "{ 0x0910, 0x091c, 1, \"PSC\" }" in pmichtxt
+pmichtxt = pmichtxt.replace("{ 0x0910, 0x091c, 1, \"PSC\" }", "{ 0x090e, 0x091a, 1, \"PSC\" }", 1)
+assert "#define MT6358_PMIC_TOPSTATUS     0x028" in pmichtxt
+pmichtxt = pmichtxt.replace("#define MT6358_PMIC_TOPSTATUS     0x028", "#define MT6358_PMIC_TOPSTATUS     0x024", 1)
+pmich.write_text(pmichtxt, encoding="utf-8")
+
+pwrap = xnu / "iokit/Kernel/arm/MTKPwrap.cpp"
+pwtxt = pwrap.read_text(encoding="utf-8")
+assert "#define PWRAP_INIT_DONE0        0x090" in pwtxt
+pwtxt = pwtxt.replace("#define PWRAP_INIT_DONE0        0x090", "#define PWRAP_INIT_DONE0        0x0a0", 1)
+pwtxt = pwtxt.replace("#define MT6358_TOPSTATUS        0x028", "#define MT6358_TOPSTATUS        0x024", 1)
+pwtxt = pwtxt.replace("#define MT6358_PSC_TOP_INT_CON0 0x910", "#define MT6358_PSC_TOP_INT_CON0 0x90e", 1)
+pwtxt = pwtxt.replace("#define MT6358_PSC_TOP_INT_MASK_CON0 0x916", "#define MT6358_PSC_TOP_INT_MASK_CON0 0x914", 1)
+pwtxt = pwtxt.replace("#define MT6358_PSC_TOP_INT_STATUS0 0x91c", "#define MT6358_PSC_TOP_INT_STATUS0 0x91a", 1)
+pwtxt = pwtxt.replace("#define MT6358_PSC_TOP_INT_RAW_STATUS0 0x91e", "#define MT6358_PSC_TOP_INT_RAW_STATUS0 0x91c", 1)
+pwtxt = pwtxt.replace('(hw & 0xff00) == 0x5800 ? "MT6358" : "unknown"', '(hw & 0xff00) == 0x5800 ? "MT6358" : (hw & 0xff00) == 0x5700 ? "MT6357" : "unknown"', 1)
+old_pw_sub = """\tmt6781_cpufreq_start();
+\tmtk_audio_start();
+\tmtk_scp_start();
+\tmtk_cam_start();"""
+new_pw_sub = """#if !defined(MT6765_ANGELICA)
+\tmt6781_cpufreq_start();
+\tmtk_audio_start();
+\tmtk_scp_start();
+\tmtk_cam_start();
+#endif"""
+assert old_pw_sub in pwtxt, "MTKPwrap.cpp sub-driver start block not matched"
+pwtxt = pwtxt.replace(old_pw_sub, new_pw_sub, 1)
+pwrap.write_text(pwtxt, encoding="utf-8")
+
 print("Successfully applied MT6765G / angelica patches to XNU tree.")
 PY

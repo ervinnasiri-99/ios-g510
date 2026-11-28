@@ -27,6 +27,7 @@ def devices(a, ph, phandle, gic_ph, ecid, flags):
         a.HID_CSMR_VOLUME_UP,
         a.HID_CSMR_VOLUME_DOWN,
     )
+    eint_ph = phandle()
     return [
         node('emmc-log', [
             ph(),
@@ -35,13 +36,47 @@ def devices(a, ph, phandle, gic_ph, ecid, flags):
             ('log-lba', u32(0x03a35fdf)),
             ('log-sectors', u32(0x7000)),
         ]),
+        # MT6765 EINT controller (/eint@1000b000, GIC SPI 171 = 0xab level-high)
+        node('eint', [
+            ('AAPL,phandle', u32(eint_ph)),
+            ('compatible', cstr('mediatek,mt6781-eint')),
+            ('reg', io(0x1000b000, 0x1000)),
+            ('interrupt-parent', u32(gic_ph)),
+            ('interrupts', spi(171, IRQ_LEVEL_HIGH)),
+        ]),
+        # MT6765 GPIO controller (/gpio@10005000); allow FT8632 SPI3 + RST output pins
+        node('gpio', [
+            ph(),
+            ('compatible', cstr('mediatek,mt6781-gpio')),
+            ('reg', io(0x10005000, 0x1000)),
+            ('output-pins', u32(22, 23, 24, 174)),
+        ]),
+        # MT6765 keypad (/kp@10010000, GIC SPI 180 edge-rising) -> Volume Down
         node('keypad', [
             ph(),
             ('compatible', cstr('mediatek,mt6781-keypad')),
             ('reg', io(0x10010000, 0x1000)),
             ('interrupt-parent', u32(gic_ph)),
-            # Verified from angelica boot.img DTB: /kp@10010000 interrupts = <0 180 2> (GIC SPI 180)
             ('interrupts', spi(180, IRQ_EDGE_RISING)),
             ('keymap', u32(0, HID_CSMR_VOLUME_DOWN, 1, HID_CSMR_VOLUME_DOWN)),
+        ]),
+        # MT6765 PMIC wrapper (/pwrap@1000d000) -> MT6357 PMIC (EINT 144) -> Power & Volume Up keys
+        node('pwrap', [
+            ph(),
+            ('compatible', cstr('mediatek,mt6781-pwrap')),
+            ('reg', io(0x1000d000, 0x1000)),
+        ], [
+            node('pmic', [
+                ph(),
+                ('compatible', cstr('mediatek,mt6366-pmic')),
+                ('interrupt-parent', u32(eint_ph)),
+                ('interrupts', u32(144, IRQ_LEVEL_HIGH)),
+            ], [
+                node('keys', [
+                    ph(),
+                    ('compatible', cstr('mediatek,mt6366-keys')),
+                    ('keymap', u32(0, HID_CSMR_POWER, 1, HID_CSMR_VOLUME_UP)),
+                ]),
+            ]),
         ]),
     ]
