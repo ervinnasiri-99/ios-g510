@@ -1,9 +1,12 @@
 [package]
 name = "angelica-tool"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 description = "Unified Rust host & boot toolkit for ios-angelica (Xiaomi Redmi 9C / MT6765), following op10tool and oneios-tool subcommand design"
+
+[dependencies]
+flate2 = { version = "1.0", default-features = false, features = ["rust_backend"] }
 
 [[bin]]
 name = "angelica-tool"

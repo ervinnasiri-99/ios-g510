@@ -25,6 +25,15 @@ extern void angelica_toprgu_reboot(volatile uint8_t *toprgu_virt, int32_t to_fas
 #define TOPRGU_AUTORESET_SEC 180U
 #endif
 
+/* MT6765 disp_ovl0@1400b000 + disp_mutex0@14001000: disable LK's overlay layers and per-pixel alpha
+ * so XNU's `video_console` (which writes alpha 0x00 on 32-bpp unless patched) is never hidden. */
+#define MT6765_DISP_MUTEX_EN  0x14001020UL
+#define MT6765_DISP_MUTEX_RUN 0x14001024UL
+#define MT6765_OVL0_BASE      0x1400b000UL
+#define OVL_SRC_CON           0x02cUL
+#define OVL_L_CON(n)          (0x030UL + 0x20UL * (n))
+#define OVL_L_ADDR(n)         (0xf40UL + 0x20UL * (n))
+
 #define FDT_BEGIN_NODE      1U
 #define FDT_END_NODE        2U
 #define FDT_PROP            3U
@@ -33,6 +42,29 @@ extern void angelica_toprgu_reboot(volatile uint8_t *toprgu_virt, int32_t to_fas
 #define rsr(r) ({ uint64_t _v; __asm__ volatile("mrs %0, " r : "=r"(_v)); _v; })
 
 static inline uint32_t rd32(uintptr_t a) { return *(volatile uint32_t *)a; }
+static inline void wr32(uintptr_t a, uint32_t v) { *(volatile uint32_t *)a = v; }
+
+/* Clear per-pixel alpha (`aen` bit 8) on whichever OVL0 layer scans LK's `fb` and turn off LK's
+ * secondary "Orange State" / "FASTBOOT" overlay layer so XNU owns the full 720x1600 screen. */
+static uint32_t angelica_ovl0_opaque_single_layer(uint64_t fb)
+{
+    uint32_t src = rd32(MT6765_OVL0_BASE + OVL_SRC_CON);
+    for (uint32_t l = 0; l < 4U; l++) {
+        if (!(src & (1U << l)))
+            continue;
+        uint32_t addr = rd32(MT6765_OVL0_BASE + OVL_L_ADDR(l));
+        if (addr >= (uint32_t)fb && addr < (uint32_t)(fb + 0x00fb0000UL)) {
+            uint32_t con = rd32(MT6765_OVL0_BASE + OVL_L_CON(l));
+            wr32(MT6765_OVL0_BASE + OVL_L_CON(l), con & ~(1U << 8));
+            wr32(MT6765_OVL0_BASE + OVL_L_ADDR(l), (uint32_t)fb);
+            wr32(MT6765_OVL0_BASE + OVL_SRC_CON, 1U << l);
+            wr32(MT6765_DISP_MUTEX_EN, 1U);
+            wr32(MT6765_DISP_MUTEX_RUN, 1U);
+            return (l << 16) | (src & 0xfU);
+        }
+    }
+    return src & 0xfU;
+}
 
 static const char *stage; /* set at runtime: zero absolute pointers in .data */
 
@@ -125,8 +157,11 @@ void shim_main(uint64_t dtb)
 
     stage = "framebuffer";
     uint64_t fb = videolfb_base(dtb);
-    if (fb)
+    uint32_t ovl_info = 0;
+    if (fb) {
         con_fb = (volatile uint32_t *)(uintptr_t)fb;
+        ovl_info = angelica_ovl0_opaque_single_layer(fb);
+    }
 
 #if !defined(MAPPLE_RELEASE)
     con_clear(BLUE);
@@ -136,7 +171,7 @@ void shim_main(uint64_t dtb)
     con_hex("MIDR", rsr("midr_el1"));
     con_hex("MMFR0", rsr("id_aa64mmfr0_el1"));
     con_hex("DTB", dtb);
-    con_hex("LK FB", fb);
+    con_hex2("LK FB", "pa=", fb, "ovl=", ovl_info);
 
     if (fb != FB_BASE) {
         fail_screen();

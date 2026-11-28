@@ -91,5 +91,26 @@ for rel_iorpc in ("iokit/DriverKit/IORPC.h", "iokit/IOKit/IORPC.h"):
     assert target_iorpc in iotxt, f"unexpected struct IORPC layout in {rel_iorpc}"
     iorpc.write_text(iotxt.replace(target_iorpc, replacement_iorpc, 1), encoding="utf-8")
 
+# 6. iokit/Kernel/arm/MappleFramebuffer.cpp & osfmk/console/video_console.c:
+#    - MT6765 disp_ovl0 is @ 0x1400b000 and disp_ovl0_2l is @ 0x1400c000 (not MT6781's 0x14005000/0x14006000)
+#    - Make 32-bpp `vc_colors` entries opaque (`0xff000000` alpha) so `-v` console text is always visible
+mfb = xnu / "iokit/Kernel/arm/MappleFramebuffer.cpp"
+mfbtxt = mfb.read_text(encoding="utf-8")
+mfbtxt = mfbtxt.replace("#define DISP_OVL0_PA            0x14005000ull", "#define DISP_OVL0_PA            0x1400b000ull")
+mfbtxt = mfbtxt.replace("#define DISP_OVL0_2L_PA         0x14006000ull", "#define DISP_OVL0_2L_PA         0x1400c000ull")
+mfb.write_text(mfbtxt, encoding="utf-8")
+
+vc = xnu / "osfmk/console/video_console.c"
+vctxt = vc.read_text(encoding="utf-8")
+vctxt = vctxt.replace("{ 0xFFFFFFFF, 0x00000000, 0x00000000, 0x00000000 }", "{ 0xFFFFFFFF, 0x00000000, 0xFF000000, 0x00000000 }")
+vctxt = vctxt.replace("{ 0x23232323, 0x7C007C00, 0x00FF0000, 0x3FF00000 }", "{ 0x23232323, 0x7C007C00, 0xFFFF0000, 0x3FF00000 }")
+vctxt = vctxt.replace("{ 0xb9b9b9b9, 0x03e003e0, 0x0000FF00, 0x000FFC00 }", "{ 0xb9b9b9b9, 0x03e003e0, 0xFF00FF00, 0x000FFC00 }")
+vctxt = vctxt.replace("{ 0x05050505, 0x7FE07FE0, 0x00FFFF00, 0x3FFFFC00 }", "{ 0x05050505, 0x7FE07FE0, 0xFFFFFF00, 0x3FFFFC00 }")
+vctxt = vctxt.replace("{ 0xd2d2d2d2, 0x001f001f, 0x000000FF, 0x000003FF }", "{ 0xd2d2d2d2, 0x001f001f, 0xFF0000FF, 0x000003FF }")
+vctxt = vctxt.replace("{ 0x18181818, 0x7C1F7C1F, 0x00FF00FF, 0x3FF003FF }", "{ 0x18181818, 0x7C1F7C1F, 0xFFFF00FF, 0x3FF003FF }")
+vctxt = vctxt.replace("{ 0xb4b4b4b4, 0x03FF03FF, 0x0000FFFF, 0x000FFFFF }", "{ 0xb4b4b4b4, 0x03FF03FF, 0xFF00FFFF, 0x000FFFFF }")
+vctxt = vctxt.replace("{ 0x00000000, 0x7FFF7FFF, 0x00FFFFFF, 0x3FFFFFFF }", "{ 0x00000000, 0x7FFF7FFF, 0xFFFFFFFF, 0x3FFFFFFF }")
+vc.write_text(vctxt, encoding="utf-8")
+
 print("Successfully applied MT6765G / angelica patches to XNU tree.")
 PY

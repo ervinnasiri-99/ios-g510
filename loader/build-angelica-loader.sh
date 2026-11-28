@@ -39,12 +39,12 @@ assert "#if defined(SPACED)" in txt, "unexpected console.h layout"
 open(p, "w", encoding="utf-8").write(txt.replace("#if defined(SPACED)", angelica_block, 1))
 PY
 
-CFLAGS="--target=aarch64-none-elf -O2 -ffreestanding -nostdlib -fno-pic -mgeneral-regs-only -mstrict-align -fno-stack-protector -Wall -Wextra -DMT6781_SHIM -DANGELICA"
+CFLAGS="--target=aarch64-none-elf -O2 -ffreestanding -nostdlib -fno-pic -mgeneral-regs-only -mstrict-align -fno-stack-protector -Wall -Wextra -DANGELICA"
 LLD="${LLD:-ld.lld}"
 mkdir -p "$SHIM_WORK/out"
 
 OBJS=()
-for f in start.S angelica_shim.c console.c fdt.c holes.c identity.c loader.c bootrec.c; do
+for f in start.S angelica_shim.c console.c fdt.c identity.c loader.c; do
   o="$SHIM_WORK/out/${f%.*}.o"
   clang $CFLAGS -c "$SHIM_WORK/$f" -o "$o"
   OBJS+=("$o")
@@ -91,11 +91,12 @@ out.append("#endif")
 open(sys.argv[1], "w", encoding="utf-8").write("\n".join(out) + "\n")
 PY
 
-# Patch mtkdbg.h in working copy to match angelica's live ramoops (0x47c90000) & LK FB (0x7ec50000, pitch 2944, 720x1600)
-python3 - "$LDR_WORK/mtk/loader/mtkdbg.h" <<'PY'
+# Patch mtkdbg.h & mtkloader.c in working copy for angelica's live ramoops (0x47c90000),
+# LK FB (0x7ec50000, pitch 2944, 720x1600), MT6765 disp_ovl0@1400b000, and DTB-below-ramdisk layout
+python3 - "$LDR_WORK/mtk/loader/mtkdbg.h" "$LDR_WORK/mtk/loader/mtkloader.c" <<'PY'
 import re, sys
-p = sys.argv[1]
-txt = open(p, "r", encoding="utf-8").read()
+p_dbg, p_ldr = sys.argv[1], sys.argv[2]
+txt = open(p_dbg, "r", encoding="utf-8").read()
 rep = {
     r"#define RAMOOPS_CONSOLE\s+0x[0-9a-fA-F]+ULL": "#define RAMOOPS_CONSOLE      0x47cd0000ULL",
     r"#define RAMOOPS_PMSG\s+0x[0-9a-fA-F]+ULL":    "#define RAMOOPS_PMSG         0x47d10000ULL",
@@ -104,16 +105,24 @@ rep = {
     r"#define LK_FB_PITCH\s+[0-9]+u":               "#define LK_FB_PITCH          2944u",
     r"#define PANEL_W\s+[0-9]+u":                   "#define PANEL_W              720u",
     r"#define PANEL_H\s+[0-9]+u":                   "#define PANEL_H              1600u",
+    r"#define OVL0_BASE\s+0x[0-9a-fA-F]+ULL":       "#define OVL0_BASE            0x1400b000ULL",
 }
 for pat, val in rep.items():
     txt = re.sub(pat, val, txt)
-open(p, "w", encoding="utf-8").write(txt)
+open(p_dbg, "w", encoding="utf-8").write(txt)
+
+ltxt = open(p_ldr, "r", encoding="utf-8").read()
+ltxt = ltxt.replace(
+    "if ((uint64_t)pi.xnu + pi.xnu_size > rd || end > lk_dtb)",
+    "if ((uint64_t)pi.xnu + pi.xnu_size > rd || (rd < lk_dtb && end > lk_dtb))",
+)
+open(p_ldr, "w", encoding="utf-8").write(ltxt)
 PY
 
 printf 'CONFIG_SOC="mt6765"\n' > "$LDR_WORK/.config"
 (
   cd "$LDR_WORK/mtk/loader"
-  TOUCH_IMG=none LLD="$LLD" bash ./build.sh splitboot -DXNU_SHIM=1 -DSPLIT_MENU=1
+  TOUCH_IMG=none LLD="$LLD" bash ./build.sh splitboot -DXNU_SHIM=1
 )
 cp "$LDR_WORK/mtk/loader/mtkloader.bin" "$OUT_DIR/mtkloader.bin"
 ls -lh "$OUT_DIR"

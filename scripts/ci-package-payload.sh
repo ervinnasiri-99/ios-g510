@@ -34,14 +34,14 @@ D22AP_ADT="$OUT_K/d22ap.adt" python3 "$BM/tools/mkadt.py" "$OUT_K/angelica.adt" 
   --device="$REPO_ROOT/device/xiaomi/angelica/adt.py" \
   --canvas=720x1600 --audio --haptics
 
-CMDLINE="debug=0xc serial=3 keepsyms=1 -enable_kprintf_spam -noprogress -v vm_compressor=2 wdt=-1 amfi_get_out_of_my_way=1 launchd_unsecure_cache=1 ignition_level=1 -no_slto_panic cpus=8 mp_fb_native=1 mp_cpufreq=0 mp_gpu=0"
+CMDLINE="debug=0xc serial=3 keepsyms=1 -enable_kprintf_spam -noprogress -v vm_compressor=2 wdt=-1 amfi_get_out_of_my_way=1 launchd_unsecure_cache=1 ignition_level=1 -no_slto_panic cpus=8 mp_bootrec=0 mp_mem4g=0 mp_fb_native=1 mp_fb_flip=0 mp_fb_bloff=0 mp_cpufreq=0 mp_gpu=0"
 
-echo "== [4/4] Packing xnu.bin and xnup.bin (angelica-shim.Image + xnu.bin) =="
+echo "== [4/4] Packing xnu.bin and xnup.bin (angelica-shim.Image + kernel + xnu.bin) =="
 python3 "$BM/tools/mkpayload.py" "$OUT_K/kernel" "$OUT_K/angelica.adt" \
   "$OUT_K/xnu.bin" --cmdline "$CMDLINE"
 
 python3 "$BM/tools/mkxnup.py" -o "$OUT_K/xnup.bin" --kernel-version "mapple-mt6765-angelica" \
-  shim="$OUT_L/angelica-shim.Image" xnu="$OUT_K/xnu.bin"
+  kernel="$OUT_K/kernel" shim="$OUT_L/angelica-shim.Image" xnu="$OUT_K/xnu.bin"
 
 rm -f "$OUT_K/d22ap.adt"
 (cd "$OUT_K" && shasum -a 256 kernel angelica.adt xnu.bin xnup.bin | tee SHA256SUMS.kernel)
