@@ -113,7 +113,8 @@ jobs:
             work/dxb/build/availabilityversions.dst
             work/dxb/build/libfirehose_kernel.dst
             work/kdk-cache
-          key: dxb-macos14-13.5-v1
+          key: dxb-macos-latest-13.5-v1
+          save-always: true
 
       - name: Install or restore Kernel Debug Kit 13.5 (22G74)
         run: |

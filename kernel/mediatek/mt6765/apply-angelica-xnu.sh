@@ -54,5 +54,43 @@ cctxt = cctxt.replace("#define EARLY_WIDTH 1080u", "#define EARLY_WIDTH 720u")
 cctxt = cctxt.replace('early_console_string("MT6781 EARLY ");', 'early_console_string("ANGELICA EARLY ");')
 ecc.write_text(cctxt, encoding="utf-8")
 
+# 4. osfmk/mach/arm/vm_param.h:
+#    When building with SDKROOT=macosx (`XNU_PLATFORM_MacOSX`), keep `MACH_VM_MAX_ADDRESS_RAW` at
+#    iOS's 36-bit 4K limit (`0x0000000FC0000000ULL`) whenever `!defined(__ARM_16K_PG__)`, satisfying
+#    `pmap.c:11002` `(_COMM_PAGE64_BASE_ADDRESS & ~ARM_TT_L1_OFFMASK) >= MACH_VM_MAX_ADDRESS`.
+vmp = xnu / "osfmk/mach/arm/vm_param.h"
+vmptxt = vmp.read_text(encoding="utf-8")
+assert "#if defined(XNU_PLATFORM_MacOSX) || defined(XNU_PLATFORM_DriverKit)" in vmptxt
+vmptxt = vmptxt.replace(
+    "#if defined(XNU_PLATFORM_MacOSX) || defined(XNU_PLATFORM_DriverKit)",
+    "#if (defined(XNU_PLATFORM_MacOSX) || defined(XNU_PLATFORM_DriverKit)) && defined(__ARM_16K_PG__)",
+    1,
+)
+vmp.write_text(vmptxt, encoding="utf-8")
+
+# 5. iokit/DriverKit/IORPC.h:
+#    Xcode 16+/26's `iig` emits `.kernelContent` in `IORPC` designated initializers and dispatches
+#    (added in newer upstream Apple XNU under `#ifdef KERNEL`). Add `kernelContent` so modern Xcode
+#    `iig` compiles `xnu-8796.141.3` cleanly without requiring legacy Xcode 15.4.
+iorpc = xnu / "iokit/DriverKit/IORPC.h"
+iotxt = iorpc.read_text(encoding="utf-8")
+target_iorpc = """struct IORPC {
+\tIORPCMessageMach * message;
+\tIORPCMessageMach * reply;
+\tuint32_t           sendSize;
+\tuint32_t           replySize;
+};"""
+replacement_iorpc = """struct IORPC {
+\tIORPCMessageMach * message;
+\tIORPCMessageMach * reply;
+\tuint32_t           sendSize;
+\tuint32_t           replySize;
+#ifdef KERNEL
+\tIORPCMessage     * kernelContent;
+#endif /* KERNEL */
+};"""
+assert target_iorpc in iotxt, "unexpected struct IORPC layout in IORPC.h"
+iorpc.write_text(iotxt.replace(target_iorpc, replacement_iorpc, 1), encoding="utf-8")
+
 print("Successfully applied MT6765G / angelica patches to XNU tree.")
 PY
