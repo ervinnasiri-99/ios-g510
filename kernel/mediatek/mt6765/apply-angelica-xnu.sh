@@ -24,7 +24,7 @@ txt = makeinc.read_text(encoding="utf-8")
 assert "-march=armv8.2-a+crypto" in txt, "MakeInc.def missing MT6781 march line"
 txt = txt.replace(
     "-DARM64_BOARD_CONFIG_MT6781                -march=armv8.2-a+crypto",
-    "-DARM64_BOARD_CONFIG_MT6781 -DMT6765_ANGELICA=1 -march=armv8-a+crc+crypto",
+    "-DARM64_BOARD_CONFIG_MT6781 -DMT6765_ANGELICA=1 -DVIVA_EARLY_CONSOLE=1 -march=armv8-a+crc+crypto",
 )
 assert "ifneq ($(filter $(PLATFORM),MacOSX),)\nLARGE_MEMORY_DEFINE=-DARM_LARGE_MEMORY=1" in txt
 txt = txt.replace(
@@ -50,19 +50,59 @@ htxt = htxt.replace("#define MAPPLE_VTIMER_INTID        19", "#define MAPPLE_VTI
 hdr.write_text(htxt, encoding="utf-8")
 
 # 3. osfmk/arm64/early_console.h & early_console.c:
-#    Point early bootstrap framebuffer console at angelica's 0x7ec50000 (720x1600, stride 2944B)
+#    Point 4K-page early bootstrap console at angelica's 2MB L2 block 0x7ec00000 holding 0x7ec50000
+#    (592 rows * 2944 B = 0x1aa000 <= 0x1b0000, fitting 100% inside one 2MB 4K-granule L2 block!)
 ech = xnu / "osfmk/arm64/early_console.h"
 ectxt = ech.read_text(encoding="utf-8")
 ectxt = re.sub(r"#define EARLY_CONSOLE_FB_PHYS\s+0x[0-9a-fA-F]+ULL", "#define EARLY_CONSOLE_FB_PHYS     0x7ec50000ULL", ectxt)
-ectxt = re.sub(r"#define EARLY_CONSOLE_FB_BLOCK\s+0x[0-9a-fA-F]+ULL", "#define EARLY_CONSOLE_FB_BLOCK    0x7e000000ULL", ectxt)
+ectxt = re.sub(r"#define EARLY_CONSOLE_FB_BLOCK\s+0x[0-9a-fA-F]+ULL", "#define EARLY_CONSOLE_FB_BLOCK    0x7ec00000ULL", ectxt)
 ectxt = re.sub(r"#define EARLY_CONSOLE_FB_ROWBYTES\s+[0-9]+u",       "#define EARLY_CONSOLE_FB_ROWBYTES 2944u", ectxt)
-ectxt = re.sub(r"#define EARLY_CONSOLE_FB_ROWS\s+[0-9]+u",           "#define EARLY_CONSOLE_FB_ROWS     1600u", ectxt)
+ectxt = re.sub(r"#define EARLY_CONSOLE_FB_ROWS\s+[0-9]+u",           "#define EARLY_CONSOLE_FB_ROWS     592u", ectxt)
+ectxt = ectxt.replace(
+    "void early_console_disable(void);",
+    "void early_console_disable(void);\nvoid early_console_sleh(uint32_t esr, uint64_t far, uint64_t elr);",
+)
 ech.write_text(ectxt, encoding="utf-8")
 
 ecc = xnu / "osfmk/arm64/early_console.c"
 cctxt = ecc.read_text(encoding="utf-8")
 cctxt = cctxt.replace("#define EARLY_WIDTH 1080u", "#define EARLY_WIDTH 720u")
+cctxt = cctxt.replace("#define EARLY_SCALE 2u", "#define EARLY_SCALE 1u")
+cctxt = cctxt.replace("stage * 48", "stage * 32").replace("(stage + 1) * 48", "(stage + 1) * 32")
 cctxt = cctxt.replace('early_console_string("MT6781 EARLY ");', 'early_console_string("ANGELICA EARLY ");')
+sleh_helper = """
+static void
+early_console_hex64(uint64_t v)
+{
+\tstatic const char hex[] = "0123456789ABCDEF";
+\tearly_console_string("0x");
+\tfor (int sh = 60; sh >= 0; sh -= 4) {
+\t\tearly_console_putc(hex[(v >> sh) & 0xf]);
+\t}
+}
+
+void
+early_console_sleh(uint32_t esr, uint64_t far, uint64_t elr)
+{
+\tif (early_disabled) {
+\t\treturn;
+\t}
+\tearly_panicking = 1;
+\tearly_console_string("\\nEARLY EXC: ESR=");
+\tearly_console_hex64(esr);
+\tearly_console_string(" FAR=");
+\tearly_console_hex64(far);
+\tearly_console_string(" ELR=");
+\tearly_console_hex64(elr);
+\tearly_console_putc('\\n');
+\t__asm__ volatile("dsb sy" ::: "memory");
+\tfor (;;) {
+\t\t__asm__ volatile("wfe");
+\t}
+}
+#endif /* MT6781 */"""
+assert "#endif /* MT6781 */" in cctxt
+cctxt = cctxt.replace("#endif /* MT6781 */", sleh_helper, 1)
 ecc.write_text(cctxt, encoding="utf-8")
 
 # 4. osfmk/mach/arm/vm_param.h:
@@ -132,34 +172,65 @@ mcputxt = mcputxt.replace(
 )
 mcpu.write_text(mcputxt, encoding="utf-8")
 
-# 8. osfmk/arm64/start.s: draw an 8px visual indicator on 0x7ec50000 (GREEN on start_first_cpu entry,
-#    RED if LowExceptionVectorBase ever catches a pre-console early exception so it is never silent!)
+# 8. osfmk/arm64/start.s, osfmk/arm64/arm_vm_init.c & osfmk/arm64/sleh.c:
+#    - Zero all 8 pages of `_bootstrap_pagetables` (`lsl x2, x2, #3`)
+#    - Map 4K-page 2MB L2 block `0x7ec00000` in V=P L1 index 1 (`add x2, x2, PGBYTES` -> page 6 of 8)
+#    - Relocate `EARLY_CONSOLE_FB_VA` to `0xfffffff000200000ULL` (inside `gVirtBase`'s 1GB L1 table!)
+#    - Paint top rows GREEN on `start_first_cpu`, CYAN right after `MSR_SCTLR_EL1_X0`, and RED on any
+#      `LowExceptionVectorBase` slot (turning off `SCTLR_EL1.M` first so `0x7ec50000` is always writable!)
+#    - Hook `sleh_synchronous` (when `thread == NULL`), `sleh_synchronous_sp1`, and `sleh_serror`
 starts = xnu / "osfmk/arm64/start.s"
 stxt = starts.read_text(encoding="utf-8")
+
 old_lowvec = """LEXT(LowExceptionVectorBase)
 \t/* EL1 SP 0 */
+\tb\t\t.
+\t.align\t7
+\tb\t\t.
+\t.align\t7
+\tb\t\t.
+\t.align\t7
+\tb\t\t.
+\t/* EL1 SP1 */
+\t.align\t7
 \tb\t\t."""
 new_lowvec = """LEXT(LowExceptionVectorBase)
-\t/* EL1 SP 0: paint top rows RED on 0x7ec50000 if MMU is off, else spin */
-\tmrs\t\tx9, SCTLR_EL1
-\ttbnz\tx9, #0, 9f
-\tmovz\tx10, #0x0000
-\tmovk\tx10, #0x7ec5, lsl #16
-\tmovz\tw11, #0x0000
-\tmovk\tw11, #0xffff, lsl #16
-\tmov\t\tx12, #(736 * 12)
-8:\tstr\t\tw11, [x10], #4
-\tsubs\tx12, x12, #1
-\tb.ne\t8b
-\tdsb\t\tsy
-9:\tb\t\t9b"""
-assert old_lowvec in stxt, "LowExceptionVectorBase pattern not matched in start.s"
+\t/* EL1 SP 0 */
+\tb\t\tLangelica_low_exc
+\t.align\t7
+\tb\t\tLangelica_low_exc
+\t.align\t7
+\tb\t\tLangelica_low_exc
+\t.align\t7
+\tb\t\tLangelica_low_exc
+\t/* EL1 SP1 */
+\t.align\t7
+\tb\t\tLangelica_low_exc"""
+assert old_lowvec in stxt, "LowExceptionVectorBase block not matched in start.s"
 stxt = stxt.replace(old_lowvec, new_lowvec, 1)
 
 old_sfc = """LEXT(start_first_cpu)
 
 \t// Unlock the core for debugging"""
-new_sfc = """LEXT(start_first_cpu)
+new_sfc = """Langelica_low_exc:
+\tmrs\t\tx9, SCTLR_EL1
+\tbic\t\tx9, x9, #0x1
+\tmsr\t\tSCTLR_EL1, x9
+\tisb
+\tmovz\tx10, #0x0000
+\tmovk\tx10, #0x7ec5, lsl #16
+\tmovz\tw11, #0x0000
+\tmovk\tw11, #0xffff, lsl #16
+\tmov\t\tx12, #(736 * 16)
+8:\tstr\t\tw11, [x10], #4
+\tsubs\tx12, x12, #1
+\tb.ne\t8b
+\tdsb\t\tsy
+9:\twfe
+\tb\t\t9b
+
+\t.align 2
+LEXT(start_first_cpu)
 \t/* Paint top 8 rows GREEN (0xFF00FF00) on 0x7ec50000 proving XNU start_first_cpu entry */
 \tmovz\tx9, #0x0000
 \tmovk\tx9, #0x7ec5, lsl #16
@@ -174,7 +245,100 @@ new_sfc = """LEXT(start_first_cpu)
 \t// Unlock the core for debugging"""
 assert old_sfc in stxt, "start_first_cpu pattern not matched in start.s"
 stxt = stxt.replace(old_sfc, new_sfc, 1)
+
+# Fix Stage 0 white band in start_first_cpu for angelica (0x7ec50000, pitch 2944)
+stxt = stxt.replace(
+    "MOV64\tx0, (0x7bc10000 + 2368 * 4352)",
+    "MOV64\tx0, (0x7ec50000 + 540 * 2944)",
+)
+stxt = stxt.replace("mov\t\tx4, #4352", "mov\t\tx4, #2944")
+
+# Invalidate all 8 4K pages of _bootstrap_pagetables
+stxt = stxt.replace(
+    "\tmov\t\tx2, #(TTE_PGENTRIES)\t\t\t\t// Load number of entries per page\n\tlsl\t\tx2, x2, #2",
+    "\tmov\t\tx2, #(TTE_PGENTRIES)\t\t\t\t// Load number of entries per page\n\tlsl\t\tx2, x2, #3",
+)
+
+# Replace 16K-only VIVA_EARLY_CONSOLE bootstrap L2 write with proper 4K L1[1] -> L2[0x7ec00000] mapping
+old_viva_pt = """\tMOV64\tx10, 0x7a000000\t/* 32MB block holding the viva framebuffer start */
+\tMOV64\tx11, (ARM_TTE_TYPE_BLOCK | ARM_TTE_VALID | ARM_TTE_BLOCK_SH(SH_OUTER_MEMORY) | ARM_TTE_BLOCK_ATTRINDX(CACHE_ATTRINDX_DISABLE) | ARM_TTE_BLOCK_AF | ARM_TTE_BLOCK_PNX | ARM_TTE_BLOCK_NX)
+\torr\t\tx11, x11, x10
+\tand\t\tx12, x10, #(ARM_TT_L2_INDEX_MASK)
+\tlsr\t\tx12, x12, #(ARM_TT_L2_SHIFT)
+\tadd\t\tx13, x25, #(2 * PGBYTES)
+\tstr\t\tx11, [x13, x12, lsl #TTE_SHIFT]"""
+
+new_angelica_pt = """\tadd\t\tx2, x2, PGBYTES
+\tMOV64\tx10, 0x7ec00000\t/* 2MB 4K-granule L2 block holding angelica 0x7ec50000 FB */
+\tcreate_l1_table_entry\tx10, x1, x2, x11, x12, x13
+\tMOV64\tx11, (ARM_TTE_TYPE_BLOCK | ARM_TTE_VALID | ARM_TTE_BLOCK_SH(SH_OUTER_MEMORY) | ARM_TTE_BLOCK_ATTRINDX(CACHE_ATTRINDX_DISABLE) | ARM_TTE_BLOCK_AF | ARM_TTE_BLOCK_PNX | ARM_TTE_BLOCK_NX)
+\torr\t\tx11, x11, x10
+\tand\t\tx12, x10, #(ARM_TT_L2_INDEX_MASK)
+\tlsr\t\tx12, x12, #(ARM_TT_L2_SHIFT)
+\tstr\t\tx11, [x2, x12, lsl #TTE_SHIFT]"""
+assert old_viva_pt in stxt, "VIVA_EARLY_CONSOLE bootstrap L2 block not matched in start.s"
+stxt = stxt.replace(old_viva_pt, new_angelica_pt, 1)
+
+# Paint rows 8..15 CYAN (0xFF00FFFF) right after SCTLR_EL1 turns on MMU on the boot CPU (x21 == 0)
+old_mmu_on = """\t// Enable caches, MMU, ROP and JOP
+\tMOV64   x0, SCTLR_EL1_DEFAULT
+\tMSR_SCTLR_EL1_X0
+\tisb\t\tsy"""
+new_mmu_on = """\t// Enable caches, MMU, ROP and JOP
+\tMOV64   x0, SCTLR_EL1_DEFAULT
+\tMSR_SCTLR_EL1_X0
+\tisb\t\tsy
+\tcbnz\tx21, Langelica_skip_cyan
+\tMOV64\tx9, (0x7ec50000 + 8 * 2944)
+\tmovz\tw10, #0xffff
+\tmovk\tw10, #0xff00, lsl #16
+\tmov\t\tx11, #(736 * 8)
+6:\tstr\t\tw10, [x9], #4
+\tsubs\tx11, x11, #1
+\tb.ne\t6b
+\tdsb\t\tsy
+Langelica_skip_cyan:"""
+assert old_mmu_on in stxt, "MSR_SCTLR_EL1_X0 block not matched in start.s"
+stxt = stxt.replace(old_mmu_on, new_mmu_on, 1)
 starts.write_text(stxt, encoding="utf-8")
+
+avm = xnu / "osfmk/arm64/arm_vm_init.c"
+avmtxt = avm.read_text(encoding="utf-8")
+assert "#define EARLY_CONSOLE_FB_VA (VM_MIN_KERNEL_ADDRESS + ARM_TT_L2_SIZE)" in avmtxt
+avmtxt = avmtxt.replace(
+    "#define EARLY_CONSOLE_FB_VA (VM_MIN_KERNEL_ADDRESS + ARM_TT_L2_SIZE)",
+    "#define EARLY_CONSOLE_FB_VA (0xfffffff000000000ULL + ARM_TT_L2_SIZE)",
+    1,
+)
+avm.write_text(avmtxt, encoding="utf-8")
+
+sleh = xnu / "osfmk/arm64/sleh.c"
+slehtxt = sleh.read_text(encoding="utf-8")
+slehtxt = '#include <arm64/early_console.h>\n' + slehtxt
+old_sync = """\tASSERT_CONTEXT_SANITY(context);
+
+\ttask_vtimer_check(thread);"""
+new_sync = """#if defined(MT6765_ANGELICA) && defined(VIVA_EARLY_CONSOLE)
+\tif (thread == NULL) {
+\t\tearly_console_sleh(esr, (uint64_t)far, (uint64_t)get_saved_state_pc(state));
+\t}
+#endif
+\tASSERT_CONTEXT_SANITY(context);
+
+\ttask_vtimer_check(thread);"""
+assert old_sync in slehtxt, "sleh_synchronous task_vtimer_check pattern not matched"
+slehtxt = slehtxt.replace(old_sync, new_sync, 1)
+
+old_sp1 = """sleh_synchronous_sp1(arm_context_t *context, uint32_t esr, vm_offset_t far __unused)
+{"""
+new_sp1 = """sleh_synchronous_sp1(arm_context_t *context, uint32_t esr, vm_offset_t far)
+{
+#if defined(MT6765_ANGELICA) && defined(VIVA_EARLY_CONSOLE)
+\tearly_console_sleh(esr, (uint64_t)far, (uint64_t)get_saved_state_pc(&context->ss));
+#endif"""
+assert old_sp1 in slehtxt, "sleh_synchronous_sp1 pattern not matched"
+slehtxt = slehtxt.replace(old_sp1, new_sp1, 1)
+sleh.write_text(slehtxt, encoding="utf-8")
 
 print("Successfully applied MT6765G / angelica patches to XNU tree.")
 PY
