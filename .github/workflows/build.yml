@@ -104,17 +104,15 @@ jobs:
           git clone --depth 1 https://github.com/open-mapple/xnu_kernel_mediatek_common.git work/open-mapple/kernel/mediatek/common
           git clone --depth 1 https://github.com/open-mapple/xnu_kernel_mediatek_mt6781.git work/open-mapple/kernel/mediatek/mt6781
 
-      - name: Cache darwin-xnu-build host tools & KDK
-        uses: actions/cache@v4
+      - name: Restore cached darwin-xnu-build host tools & KDK
+        id: dxb-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
-            work/dxb/build/bootstrap_cmds.dst
-            work/dxb/build/dtrace.dst
-            work/dxb/build/availabilityversions.dst
-            work/dxb/build/libfirehose_kernel.dst
+            work/dxb/fakeroot
+            work/dxb/venv
             work/kdk-cache
-          key: dxb-macos-latest-13.5-v1
-          save-always: true
+          key: dxb-macos-latest-13.5-v2
 
       - name: Install or restore Kernel Debug Kit 13.5 (22G74)
         run: |
@@ -148,6 +146,7 @@ jobs:
             git -C "$DXB" fetch -q --depth 1 https://github.com/blacktop/darwin-xnu-build 663906528d1cd5ea8fde7de6f16de73db9511549
             git -C "$DXB" checkout -q FETCH_HEAD
             sed -i '' 's/ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"/ARCHS="x86_64 arm64e arm64" VALID_ARCHS="x86_64 arm64e arm64"/' "$DXB/build.sh"
+            sed -i '' 's/VERBOSE=YES/VERBOSE=NO/g' "$DXB/build.sh"
           fi
           for t in gum xcodes; do printf '#!/bin/sh\nexit 0\n' > "$DXB/bin/$t"; chmod +x "$DXB/bin/$t"; done
           export PATH="$DXB/bin:$PATH"
@@ -186,6 +185,16 @@ jobs:
 
       - name: Package angelica.adt & xnup.bin using remotezip HTTP range fetch
         run: bash scripts/ci-package-payload.sh
+
+      - name: Save darwin-xnu-build host tools & KDK cache
+        if: always() && steps.dxb-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            work/dxb/fakeroot
+            work/dxb/venv
+            work/kdk-cache
+          key: dxb-macos-latest-13.5-v2
 
       - name: Upload XNU build log (always)
         if: always()

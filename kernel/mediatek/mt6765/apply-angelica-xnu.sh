@@ -85,9 +85,7 @@ replacement_iorpc = """struct IORPC {
 \tIORPCMessageMach * reply;
 \tuint32_t           sendSize;
 \tuint32_t           replySize;
-#ifdef KERNEL
 \tIORPCMessage     * kernelContent;
-#endif /* KERNEL */
 };"""
 assert target_iorpc in iotxt, "unexpected struct IORPC layout in IORPC.h"
 iorpc.write_text(iotxt.replace(target_iorpc, replacement_iorpc, 1), encoding="utf-8")
