@@ -5,6 +5,8 @@
 set -euo pipefail
 
 XNU_DIR="${1:?usage: apply-angelica-xnu.sh <path-to-xnu-tree>}"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+cp "$SCRIPT_DIR/mtk_msdc_patch.h" "$XNU_DIR/bsd/dev/mtk_msdc_patch.h"
 
 echo "== Patching XNU tree at $XNU_DIR for MT6765G (8x Cortex-A53 ARMv8.0-A, 4K pages, 720x1600 FB) =="
 
@@ -416,6 +418,108 @@ old_pfz = "\t\tint text_leaf_index = random() % num_ptes;"
 new_pfz = "\t\tint text_leaf_index = (random() % num_ptes) & ~(int)(PAGE_RATIO - 1);"
 assert old_pfz in pmaptxt, "pmap.c commpage text_leaf_index pattern not matched"
 pmapc.write_text(pmaptxt.replace(old_pfz, new_pfz, 1), encoding="utf-8")
+
+# 12. bsd/dev/mtk_ufs.c:
+#     Plug in MediaTek MT6765G MSDC0 eMMC 5.1 polled-PIO transport (`mtk_msdc_patch.h`) under
+#     `MT6765_ANGELICA` with 512-byte native eMMC sectors while keeping 100% of Open Mapple's
+#     BSD `ufsroot0` disk/strategy/ioctl/GPT/read-only-by-default plumbing.
+mtkufs = xnu / "bsd/dev/mtk_ufs.c"
+utxt = mtkufs.read_text(encoding="utf-8")
+assert "#define UFS_BLOCK       4096u" in utxt
+utxt = utxt.replace(
+    "#define UFS_BLOCK       4096u",
+    "#if defined(MT6765_ANGELICA)\n#define UFS_BLOCK       512u\n#else\n#define UFS_BLOCK       4096u\n#endif",
+    1,
+)
+old_dma_hdr = "static void\ndma_sync(uint32_t off, uint32_t len)"
+new_dma_hdr = "#if defined(MT6765_ANGELICA)\n#include \"mtk_msdc_patch.h\"\n#else\nstatic void\ndma_sync(uint32_t off, uint32_t len)"
+assert old_dma_hdr in utxt
+utxt = utxt.replace(old_dma_hdr, new_dma_hdr, 1)
+
+old_sync_end = "static int\nufs_sync_cache(void)\n{\n\tstatic const uint8_t cdb[10] = { 0x35 };       /* SYNCHRONIZE CACHE(10), whole LUN */\n\treturn ufs_scsi(cdb, sizeof(cdb), 0, false);\n}"
+new_sync_end = old_sync_end + "\n#endif /* !MT6765_ANGELICA */"
+assert old_sync_end in utxt
+utxt = utxt.replace(old_sync_end, new_sync_end, 1)
+
+old_takeover = "static int\nufs_take_over_host(void)\n{"
+new_takeover = "#if !defined(MT6765_ANGELICA)\nstatic int\nufs_take_over_host(void)\n{"
+assert old_takeover in utxt
+utxt = utxt.replace(old_takeover, new_takeover, 1)
+
+old_takeover_end = "\treturn 0;\n}\n\nstatic int\nmtk_ufs_open("
+new_takeover_end = "\treturn 0;\n}\n#endif /* !MT6765_ANGELICA */\n\nstatic int\nmtk_ufs_open("
+assert old_takeover_end in utxt
+utxt = utxt.replace(old_takeover_end, new_takeover_end, 1)
+
+old_init_probe = """\t/* A host without 64-bit addressing gets DMA memory below 4 GiB. */
+\tppnum_t max_pnum = (ufs_rd(REG_CAP) & CAP_64AS) ? 0 : (ppnum_t)(atop_64(1ULL << 32) - 1);"""
+new_init_probe = """#if defined(MT6765_ANGELICA)
+\tppnum_t max_pnum = 0;
+#else
+\t/* A host without 64-bit addressing gets DMA memory below 4 GiB. */
+\tppnum_t max_pnum = (ufs_rd(REG_CAP) & CAP_64AS) ? 0 : (ppnum_t)(atop_64(1ULL << 32) - 1);
+#endif"""
+assert old_init_probe in utxt
+utxt = utxt.replace(old_init_probe, new_init_probe, 1)
+
+old_lun_loop = """\tlck_mtx_lock(&mtk_ufs_lock);
+\tprintf("UFS: host cap 0x%x, DMA at 0x%llx\\n", ufs_rd(REG_CAP), su.dma_pa);
+\terror = ufs_take_over_host();
+\tfor (uint32_t lun = lun_first; !error && lun <= lun_last; lun++) {
+\t\tstatic const uint8_t tur[6] = { 0x00 };
+\t\tsu.lun = (uint8_t)lun;
+\t\t/* The first command after the bootloader may report a unit attention. */
+\t\tint lun_error = 0;
+\t\tfor (int i = 0; i < 3 && (lun_error = ufs_scsi(tur, sizeof(tur), 0, false)); i++) {
+\t\t}
+\t\tif (!lun_error) {
+\t\t\tlun_error = ufs_find_partition(want);
+\t\t}
+\t\tprintf("UFS: LUN %u: %s (%d)\\n", lun, lun_error ? "no" : "found", lun_error);
+\t\tif (!lun_error) {
+\t\t\tbreak;
+\t\t}
+\t\tif (lun == lun_last) {
+\t\t\terror = ENXIO;
+\t\t}
+\t}
+\tlck_mtx_unlock(&mtk_ufs_lock);"""
+new_lun_loop = """\tlck_mtx_lock(&mtk_ufs_lock);
+#if defined(MT6765_ANGELICA)
+\t(void)lun_first; (void)lun_last;
+\tsu.lun = 0;
+\terror = ufs_take_over_host();
+\tif (!error) {
+\t\terror = ufs_find_partition(want);
+\t\tprintf("MSDC0: GPT lookup \\"%s\\" -> err=%d first=%llu count=%llu\\n",
+\t\t    want, error, su.first_block, su.nblocks);
+\t}
+#else
+\tprintf("UFS: host cap 0x%x, DMA at 0x%llx\\n", ufs_rd(REG_CAP), su.dma_pa);
+\terror = ufs_take_over_host();
+\tfor (uint32_t lun = lun_first; !error && lun <= lun_last; lun++) {
+\t\tstatic const uint8_t tur[6] = { 0x00 };
+\t\tsu.lun = (uint8_t)lun;
+\t\t/* The first command after the bootloader may report a unit attention. */
+\t\tint lun_error = 0;
+\t\tfor (int i = 0; i < 3 && (lun_error = ufs_scsi(tur, sizeof(tur), 0, false)); i++) {
+\t\t}
+\t\tif (!lun_error) {
+\t\t\tlun_error = ufs_find_partition(want);
+\t\t}
+\t\tprintf("UFS: LUN %u: %s (%d)\\n", lun, lun_error ? "no" : "found", lun_error);
+\t\tif (!lun_error) {
+\t\t\tbreak;
+\t\t}
+\t\tif (lun == lun_last) {
+\t\t\terror = ENXIO;
+\t\t}
+\t}
+#endif
+\tlck_mtx_unlock(&mtk_ufs_lock);"""
+assert old_lun_loop in utxt, "mtk_ufs.c LUN loop not matched"
+utxt = utxt.replace(old_lun_loop, new_lun_loop, 1)
+mtkufs.write_text(utxt, encoding="utf-8")
 
 print("Successfully applied MT6765G / angelica patches to XNU tree.")
 PY
