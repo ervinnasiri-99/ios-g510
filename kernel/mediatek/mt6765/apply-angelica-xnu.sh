@@ -166,9 +166,21 @@ vctxt = vctxt.replace("{ 0xb4b4b4b4, 0x03FF03FF, 0x0000FFFF, 0x000FFFFF }", "{ 0
 vctxt = vctxt.replace("{ 0x00000000, 0x7FFF7FFF, 0x00FFFFFF, 0x3FFFFFFF }", "{ 0x00000000, 0x7FFF7FFF, 0xFFFFFFFF, 0x3FFFFFFF }")
 vc.write_text(vctxt, encoding="utf-8")
 
-# 7. iokit/Kernel/arm/MappleCPU.cpp: recognize ARM Cortex-A53 (part 0xd03) in SMP startup log
+# 7. iokit/Kernel/arm/MappleCPU.cpp:
+#    - Recognize ARM Cortex-A53 (part 0xd03) in SMP startup log
+#    - Accept MT6765G dual 4-core Cortex-A53 cluster MPIDRs (0x000..0x003, 0x100..0x103)
+#      instead of MT6781 DynamIQ (core << 8)
 mcpu = xnu / "iokit/Kernel/arm/MappleCPU.cpp"
 mcputxt = mcpu.read_text(encoding="utf-8")
+old_topo = """\t/* MPIDR Aff1 = core: 0x000-0x500 A55, 0x600/0x700 A76 */
+\tif (cpu->phys_id > 0x700 || (cpu->phys_id & 0xff) != 0 ||
+\t    topology->num_cpus > MAPPLE_SMP_MAX_CPUS) {"""
+new_topo = """\t/* MT6765G dual 4-core Cortex-A53 clusters: MPIDR 0x000..0x003, 0x100..0x103 */
+\tif ((cpu->phys_id & ~0x103U) != 0 ||
+\t    topology->num_cpus > MAPPLE_SMP_MAX_CPUS) {"""
+assert old_topo in mcputxt, "MappleCPU.cpp topology check not matched"
+mcputxt = mcputxt.replace(old_topo, new_topo, 1)
+mcputxt = mcputxt.replace('OSSymbol::withCStringNoCopy("Kryo 470")', 'OSSymbol::withCStringNoCopy("Cortex-A53")', 1)
 mcputxt = mcputxt.replace(
     '((cpu->midr >> 4) & 0xfff) == 0xd05 ? "A55" : "?"',
     '((cpu->midr >> 4) & 0xfff) == 0xd05 ? "A55" : ((cpu->midr >> 4) & 0xfff) == 0xd03 ? "A53" : "?"',
