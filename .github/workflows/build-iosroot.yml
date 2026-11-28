@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       root_size:
-        description: "HFS+ iOS root volume size (e.g. 10g for 32GB Redmi 9C dual-boot)"
+        description: "HFS+ iOS root volume size (14g fits uncompressed iOS 16.7.16 + ~8.6 GiB left for Android)"
         required: false
-        default: "10g"
+        default: "14g"
         type: string
 
 permissions:
@@ -43,7 +43,7 @@ jobs:
 
       - name: Build full iOS 16.7.16 HFS+ volume & apply software-GPU SpringBoard tweaks
         env:
-          ROOT_SIZE: ${{ inputs.root_size || '10g' }}
+          ROOT_SIZE: ${{ inputs.root_size || '14g' }}
         run: |
           set -euo pipefail
           BM="work/open-mapple/build/mapple"
