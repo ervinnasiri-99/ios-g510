@@ -385,6 +385,11 @@ new_mem4g = """\tif (!mapple_mem4g_asked || memcmp(h->magic, "MPHOLES1", 8) != 0
 \t}"""
 assert old_mem4g in avmtxt, "mapple_mem4g_init block not matched in arm_vm_init.c"
 avmtxt = avmtxt.replace(old_mem4g, new_mem4g, 1)
+avmtxt = avmtxt.replace(
+    "#if defined(MT6781)\n\tmapple_mem4g_init(args);\n",
+    "#if defined(MT6781)\n\tmapple_mem4g_init(args);\n\tmapple_mem4g_report();\n",
+    1,
+)
 avm.write_text(avmtxt, encoding="utf-8")
 
 mrout = xnu / "osfmk/arm64/machine_routines.c"
