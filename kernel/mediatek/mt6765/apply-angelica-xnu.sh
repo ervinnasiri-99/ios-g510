@@ -343,5 +343,35 @@ assert old_sp1 in slehtxt, "sleh_synchronous_sp1 pattern not matched"
 slehtxt = slehtxt.replace(old_sp1, new_sp1, 1)
 sleh.write_text(slehtxt, encoding="utf-8")
 
+# 9. osfmk/arm/commpage/commpage_asm.s:
+#    Replace the two ARMv8.1 LSE `casa` trylock instructions in `_pfz_trylock_and_enqueue` and
+#    `_pfz_trylock_and_dequeue` with ARMv8.0 LL/SC (`ldaxr`/`stxr`/`clrex`) for Cortex-A53.
+cpasm = xnu / "osfmk/arm/commpage/commpage_asm.s"
+cptxt = cpasm.read_text(encoding="utf-8")
+old_enq = """\t// Try to grab the lock
+\tcasa\tw10, w11, [x3]\t // Atomic CAS with acquire barrier
+\tcbz\t\tw10, Ltrylock_enqueue_success"""
+new_enq = """\t// Try to grab the lock (ARMv8.0 LL/SC for Cortex-A53)
+1:\tldaxr\tw10, [x3]
+\tcbnz\tw10, 2f
+\tstxr\tw12, w11, [x3]
+\tcbnz\tw12, 1b
+\tb\t\tLtrylock_enqueue_success
+2:\tclrex"""
+assert old_enq in cptxt, "commpage_asm.s _pfz_trylock_and_enqueue casa not matched"
+cptxt = cptxt.replace(old_enq, new_enq, 1)
+
+old_deq = """\tcasa\tw10, w11, [x2]\t // Atomic CAS with acquire barrier
+\tcbz\t\tw10, Ltrylock_dequeue_success"""
+new_deq = """1:\tldaxr\tw10, [x2]
+\tcbnz\tw10, 2f
+\tstxr\tw12, w11, [x2]
+\tcbnz\tw12, 1b
+\tb\t\tLtrylock_dequeue_success
+2:\tclrex"""
+assert old_deq in cptxt, "commpage_asm.s _pfz_trylock_and_dequeue casa not matched"
+cptxt = cptxt.replace(old_deq, new_deq, 1)
+cpasm.write_text(cptxt, encoding="utf-8")
+
 print("Successfully applied MT6765G / angelica patches to XNU tree.")
 PY

@@ -226,9 +226,7 @@ jobs:
           name: angelica-xnu-kernel-and-payload
           path: |
             out/kernel/kernel
-            out/kernel/kernel.unstripped
             out/kernel/angelica.adt
             out/kernel/xnu.bin
-            out/kernel/xnup.bin
             out/kernel/SHA256SUMS.kernel
           if-no-files-found: error
