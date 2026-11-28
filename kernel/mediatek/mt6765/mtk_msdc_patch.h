@@ -11,8 +11,8 @@
 #define MSDC_CFG                0x00u
 #define MSDC_IOCON              0x04u
 #define MSDC_PS                 0x08u
-#define MSDC_INT                0x10u
-#define MSDC_INTEN              0x0cu
+#define MSDC_INT                0x0cu
+#define MSDC_INTEN              0x10u
 #define MSDC_FIFOCS             0x14u
 #define MSDC_TXDATA             0x18u
 #define MSDC_RXDATA             0x1cu

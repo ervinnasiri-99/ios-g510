@@ -13,7 +13,7 @@
 
 /* Minimal MT6765 MSDC0 register offsets for polled single-block CMD24 PIO */
 #define MSDC_CFG            0x00U
-#define MSDC_INT            0x10U
+#define MSDC_INT            0x0CU
 #define MSDC_FIFOCS         0x14U
 #define MSDC_TXDATA         0x18U
 #define SDC_CFG             0x30U
