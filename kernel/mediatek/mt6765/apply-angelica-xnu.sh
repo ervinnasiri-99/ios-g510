@@ -348,7 +348,9 @@ slehtxt = slehtxt.replace(
     1,
 )
 slehtxt = slehtxt.replace(old_uncat, new_uncat, 1)
-old_uabort = """\tcodes[1] = fault_addr;"""
+old_uabort = """\tcodes[1] = fault_addr;
+#if __has_feature(ptrauth_calls)
+\tbool is_data_abort = (ESR_EC(esr) == ESR_EC_DABORT_EL0);"""
 new_uabort = """\tcodes[1] = fault_addr;
 #if defined(MT6765_ANGELICA)
 \tangelica_last_uabort_pc = get_saved_state_pc(state);
@@ -357,7 +359,9 @@ new_uabort = """\tcodes[1] = fault_addr;
 \tangelica_last_uabort_esr = esr;
 \tangelica_last_uabort_insn = 0;
 \t(void)copyin((user_addr_t)angelica_last_uabort_pc, &angelica_last_uabort_insn, sizeof(angelica_last_uabort_insn));
-#endif"""
+#endif
+#if __has_feature(ptrauth_calls)
+\tbool is_data_abort = (ESR_EC(esr) == ESR_EC_DABORT_EL0);"""
 assert old_uabort in slehtxt, "handle_user_abort codes[1] pattern not matched in sleh.c"
 slehtxt = slehtxt.replace(old_uabort, new_uabort, 1)
 old_sync = """\tASSERT_CONTEXT_SANITY(context);
