@@ -6,9 +6,10 @@
 # Verified live from `/proc/iomem` in OrangeFox Recovery on M2006C3MG:
 #   - 0x80000000 .. 0xFB7FFFFF (1,976 MiB) sits above ATF/ramoops/LK-FB and below the
 #     0xFB800000..0xFFFFFFFF reserved tail.
-#   - All 10 internal MediaTek LK mblock EMI-MPU holes inside 0x80000000..0xD0000000
-#     (totaling ~15 MiB) are excluded in `pmap_valid_page()`, leaving ~1,960 MiB of
-#     100% EMI-MPU-clean writable DRAM for XNU & iOS 16.7.16 dyld_shared_cache.
+#   - All 9 internal MediaTek LK mblock EMI-MPU holes inside 0x80000000..0xD0000000
+#     (64 KiB aligned, ~17.94 MiB total) are populated in `mapple_holes[]` (`mapple_mem4g_init`),
+#     excluding them from `pmap_startup()`, `pmap_next_page_hi()`, `pa_valid()`, and `physmap`,
+#     leaving ~1,958 MiB of 100% EMI-MPU-clean writable DRAM for XNU & iOS 16.7.16 dyld_shared_cache.
 RAM = (0x80000000, 0xfb800000 - 0x80000000)
 
 # LK video-mode panel (`ft8006s_vdo_hdp_boe_helitai_drv`): 720x1600 @ 60.15 Hz, 736px padded pitch = 2944 B.

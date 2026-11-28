@@ -30,7 +30,7 @@ const MAPPLEPL_CMDLINE_OFF: usize = 0x48;
 const MAPPLEPL_SEGS_OFF: usize = 0x2A8;
 const CHAIN_OFFSET: usize = 0x40000;
 const ANGELICA_BOOT_PART_MAX_BYTES: u64 = 64 * 1024 * 1024; // mmcblk0p33 = 131072 * 512B
-const DEFAULT_ANGELICA_CMDLINE: &str = "debug=0xc serial=3 keepsyms=1 -enable_kprintf_spam -noprogress -v vm_compressor=2 wdt=-1 amfi_get_out_of_my_way=1 launchd_unsecure_cache=1 ignition_level=1 -no_slto_panic cpus=8 rd=ufsroot0 mp_ufsroot=iosroot mp_ufsrw=1 mp_bootrec=0 mp_mem4g=0 mp_fb_native=1 mp_fb_flip=0 mp_fb_bloff=0 mp_cpufreq=0 mp_gpu=0";
+const DEFAULT_ANGELICA_CMDLINE: &str = "debug=0xc serial=3 keepsyms=1 -enable_kprintf_spam -noprogress -v vm_compressor=2 wdt=-1 amfi_get_out_of_my_way=1 launchd_unsecure_cache=1 ignition_level=1 -no_slto_panic cpus=8 rd=ufsroot0 mp_ufsroot=iosroot mp_ufsrw=1 mp_bootrec=0 mp_mem4g=1 mp_fb_native=1 mp_fb_flip=0 mp_fb_bloff=0 mp_cpufreq=0 mp_gpu=0";
 
 #[derive(Debug, Clone)]
 struct ReservedRegion {

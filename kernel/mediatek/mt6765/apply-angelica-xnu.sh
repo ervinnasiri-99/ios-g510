@@ -329,7 +329,76 @@ avmtxt = avmtxt.replace(
     "#define EARLY_CONSOLE_FB_VA (0xfffffff000000000ULL + ARM_TT_L2_SIZE)",
     1,
 )
+old_mem4g = """\tif (!mapple_mem4g_asked || memcmp(h->magic, "MPHOLES1", 8) != 0) {
+\t\tif (gPhysBase == MAPPLE_DRAM_BASE) {
+\t\t\tpanic("mp_mem4g: all of DRAM and no hole list");
+\t\t}
+\t\treturn;
+\t}"""
+new_mem4g = """\tif (!mapple_mem4g_asked || memcmp(h->magic, "MPHOLES1", 8) != 0) {
+#if defined(MT6765_ANGELICA)
+\t\t/*
+\t\t * Verified from live Redmi 9C (M2006C3MG) /proc/iomem: MediaTek LK mblock EMI-MPU
+\t\t * carveouts inside 0x80000000..0xfb800000, rounded outward to 64 KiB EMI-MPU & 16 KiB
+\t\t * VM PAGE_SIZE alignment. Populating mapple_holes[] excludes them simultaneously from:
+\t\t *   1) vm_resident.c pmap_startup() free page queues (vmp_error = TRUE),
+\t\t *   2) pmap.c pmap_next_page_hi() / pmap_steal_memory(),
+\t\t *   3) pmap_data.h pa_valid() / pmap_valid_page(),
+\t\t *   4) arm_vm_init.c mapple_physmap_map() (unmapped in kernel physmap, zero cacheable alias).
+\t\t */
+\t\tstatic const pmap_paddr_t angelica_holes[][2] = {
+\t\t\t{ 0x8f000000ULL, 0x8f300000ULL }, /* 3,072 KiB mblock EMI-MPU */
+\t\t\t{ 0x8fa00000ULL, 0x90000000ULL }, /* 6,144 KiB mblock EMI-MPU */
+\t\t\t{ 0x9fee0000ULL, 0xa0000000ULL }, /* 1,152 KiB mblock EMI-MPU (64K aligned) */
+\t\t\t{ 0xbe000000ULL, 0xbe400000ULL }, /* 4,096 KiB mblock EMI-MPU */
+\t\t\t{ 0xbf000000ULL, 0xbf300000ULL }, /* 3,072 KiB mblock EMI-MPU */
+\t\t\t{ 0xbfc00000ULL, 0xbfc20000ULL }, /*   128 KiB mblock EMI-MPU */
+\t\t\t{ 0xbfe00000ULL, 0xbfe40000ULL }, /*   256 KiB mblock EMI-MPU */
+\t\t\t{ 0xbff80000ULL, 0xc0000000ULL }, /*   512 KiB mblock EMI-MPU */
+\t\t\t{ 0xcfff0000ULL, 0xd0000000ULL }, /*    64 KiB mblock EMI-MPU (64K aligned) */
+\t\t};
+\t\tconst pmap_paddr_t ram_end = gPhysBase + mem_size;
+\t\tunsigned int idx = 0;
+\t\tfor (unsigned int i = 0; i < sizeof(angelica_holes) / sizeof(angelica_holes[0]); i++) {
+\t\t\tpmap_paddr_t b = MAX(angelica_holes[i][0], gPhysBase);
+\t\t\tpmap_paddr_t e = MIN(angelica_holes[i][1], ram_end);
+\t\t\tif (e <= b) {
+\t\t\t\tcontinue;
+\t\t\t}
+\t\t\tif (b < prev || ((b | e) & PAGE_MASK)) {
+\t\t\t\tpanic("angelica_holes: bad hole %u 0x%llx-0x%llx", i, b, e);
+\t\t\t}
+\t\t\tmapple_holes[idx][0] = b;
+\t\t\tmapple_holes[idx][1] = e;
+\t\t\tmapple_hole_bytes += e - b;
+\t\t\tprev = e;
+\t\t\tidx++;
+\t\t}
+\t\tmapple_hole_count = idx;
+\t\treturn;
+#else
+\t\tif (gPhysBase == MAPPLE_DRAM_BASE) {
+\t\t\tpanic("mp_mem4g: all of DRAM and no hole list");
+\t\t}
+\t\treturn;
+#endif
+\t}"""
+assert old_mem4g in avmtxt, "mapple_mem4g_init block not matched in arm_vm_init.c"
+avmtxt = avmtxt.replace(old_mem4g, new_mem4g, 1)
 avm.write_text(avmtxt, encoding="utf-8")
+
+mrout = xnu / "osfmk/arm64/machine_routines.c"
+mrtxt = mrout.read_text(encoding="utf-8")
+old_mfree = "\t\t\tpaddr_cur = ptoa(ppn);\n\n\n\t\t\tvm_page_create(ppn, (ppn + 1));"
+new_mfree = """\t\t\tpaddr_cur = ptoa(ppn);
+#if defined(MT6765_ANGELICA)
+\t\t\tif (!pmap_valid_page(ppn)) {
+\t\t\t\tcontinue;
+\t\t\t}
+#endif
+\t\t\tvm_page_create(ppn, (ppn + 1));"""
+assert old_mfree in mrtxt, "ml_static_mfree vm_page_create pattern not matched in machine_routines.c"
+mrout.write_text(mrtxt.replace(old_mfree, new_mfree, 1), encoding="utf-8")
 
 sleh = xnu / "osfmk/arm64/sleh.c"
 slehtxt = sleh.read_text(encoding="utf-8")
@@ -444,46 +513,14 @@ vmc.write_text(vmctxt.replace(old_comp, new_comp, 1), encoding="utf-8")
 #     requires 32-byte (`4 * sizeof(pt_entry_t)`) aligned `ptep` (i.e. 16K-aligned VA).
 #     `pmap_create_commpages()` picked `text_leaf_index = random() % num_ptes` at 4K granularity
 #     (75% chance of failing `((uintptr_t)ptep) & 0x1f`). Align `text_leaf_index` to `PAGE_RATIO`.
+#     Note: `pmap_valid_page(pn)` delegates to `pa_valid(ptoa(pn))`, which automatically excludes
+#     all 9 `mapple_holes[]` EMI-MPU carveouts populated in `mapple_mem4g_init()`.
 pmapc = xnu / "osfmk/arm/pmap/pmap.c"
 pmaptxt = pmapc.read_text(encoding="utf-8")
 old_pfz = "\t\tint text_leaf_index = random() % num_ptes;"
 new_pfz = "\t\tint text_leaf_index = (random() % num_ptes) & ~(int)(PAGE_RATIO - 1);"
 assert old_pfz in pmaptxt, "pmap.c commpage text_leaf_index pattern not matched"
-pmaptxt = pmaptxt.replace(old_pfz, new_pfz, 1)
-
-old_vp = """boolean_t
-pmap_valid_page(
-\tppnum_t pn)
-{
-\treturn pa_valid(ptoa(pn));
-}"""
-new_vp = """boolean_t
-pmap_valid_page(
-\tppnum_t pn)
-{
-\tpmap_paddr_t pa = ptoa(pn);
-\tif (!pa_valid(pa)) {
-\t\treturn FALSE;
-\t}
-#if defined(MT6765_ANGELICA)
-\t/* Exclude all 10 MediaTek LK mblock EMI-MPU-locked holes verified from /proc/iomem */
-\tif ((pa >= 0x8f000000ULL && pa < 0x8f300000ULL) ||
-\t    (pa >= 0x8fa00000ULL && pa < 0x90000000ULL) ||
-\t    (pa >= 0x9fee0000ULL && pa < 0x9fff0000ULL) ||
-\t    (pa >= 0x9fffc000ULL && pa < 0xa0000000ULL) ||
-\t    (pa >= 0xbe000000ULL && pa < 0xbe400000ULL) ||
-\t    (pa >= 0xbf000000ULL && pa < 0xbf300000ULL) ||
-\t    (pa >= 0xbfc00000ULL && pa < 0xbfc20000ULL) ||
-\t    (pa >= 0xbfe00000ULL && pa < 0xbfe40000ULL) ||
-\t    (pa >= 0xbff80000ULL && pa < 0xc0000000ULL) ||
-\t    (pa >= 0xcfff8000ULL && pa < 0xd0000000ULL)) {
-\t\treturn FALSE;
-\t}
-#endif
-\treturn TRUE;
-}"""
-assert old_vp in pmaptxt, "pmap.c pmap_valid_page pattern not matched"
-pmapc.write_text(pmaptxt.replace(old_vp, new_vp, 1), encoding="utf-8")
+pmapc.write_text(pmaptxt.replace(old_pfz, new_pfz, 1), encoding="utf-8")
 
 # 12. bsd/dev/mtk_ufs.c:
 #     Plug in MediaTek MT6765G MSDC0 eMMC 5.1 polled-PIO transport (`mtk_msdc_patch.h`) under

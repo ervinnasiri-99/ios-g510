@@ -89,7 +89,12 @@ angelica_emulate_el0_insn(arm_saved_state_t *state, uint32_t insn)
 	unsigned int rt = insn & 0x1fu;
 	unsigned int rn = (insn >> 5) & 0x1fu;
 	unsigned int rs = (insn >> 16) & 0x1fu;
-	uint64_t addr = angelica_base_get(state, rn);
+	/*
+	 * Strip ARM64 Top-Byte-Ignore (TBI0, bits [63:56]): hardware EL0 loads/atomics
+	 * ignore bits [63:56] under TCR_TBI0_TOPBYTE_IGNORED, whereas XNU's copyin()/copyout()
+	 * copy_validate() compares user_addr against vm_map_max() without masking TBI.
+	 */
+	uint64_t addr = angelica_base_get(state, rn) & 0x00ffffffffffffffULL;
 
 	/* 1. ARMv8.3 LDAPR / LDAPRH / LDAPRB: size[31:30] 111000 101 11111 110000 Rn Rt */
 	if ((insn & 0x3ffffc00u) == 0x38bfc000u) {
