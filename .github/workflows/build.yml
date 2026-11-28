@@ -145,8 +145,17 @@ jobs:
             git init -q "$DXB"
             git -C "$DXB" fetch -q --depth 1 https://github.com/blacktop/darwin-xnu-build 663906528d1cd5ea8fde7de6f16de73db9511549
             git -C "$DXB" checkout -q FETCH_HEAD
-            sed -i '' 's/ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"/ARCHS="x86_64 arm64e arm64" VALID_ARCHS="x86_64 arm64e arm64"/' "$DXB/build.sh"
+            # libfirehose_kernel: plain arm64 only, built for Cortex-A53 (no ARMv8.1 LSE atomics)
+            sed -i '' 's/ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"/ARCHS="arm64" VALID_ARCHS="arm64"/' "$DXB/build.sh"
             sed -i '' 's/VERBOSE=YES/VERBOSE=NO/g' "$DXB/build.sh"
+            ANGELICA_FH_PATCH="$GITHUB_WORKSPACE/scripts/patch-firehose-a53.sh" \
+              perl -0pi -e 's|(        # libfirehose_kernel patch\n)|$1        bash "$ENV{ANGELICA_FH_PATCH}" "\${SRCROOT}"\n|' "$DXB/build.sh"
+            grep -n "patch-firehose-a53" "$DXB/build.sh"
+          fi
+          # Drop any cached libfirehose_kernel.a built with Apple clang's default apple-m1 CPU
+          if [ ! -f "$DXB/fakeroot/.firehose-cortex-a53" ]; then
+            rm -f "$DXB/fakeroot/usr/local/lib/kernel/libfirehose_kernel.a"
+            rm -rf "$DXB/build/libfirehose_kernel.obj" "$DXB/build/libfirehose_kernel.sym"
           fi
           for t in gum xcodes; do printf '#!/bin/sh\nexit 0\n' > "$DXB/bin/$t"; chmod +x "$DXB/bin/$t"; done
           export PATH="$DXB/bin:$PATH"
@@ -183,6 +192,11 @@ jobs:
           UNSTRIP=$(ls "$DXB"/build/xnu.obj/kernel."$kl".*.unstripped 2>/dev/null | head -n 1 || true)
           [ -z "$UNSTRIP" ] || cp "$UNSTRIP" out/kernel/kernel.unstripped
           xcrun lipo -info out/kernel/kernel
+          touch "$DXB/fakeroot/.firehose-cortex-a53"
+          # Fail the build if any ARMv8.1 LSE atomic / CAS instruction survived (Cortex-A53 = ARMv8.0)
+          LSE=$(xcrun objdump -d --no-show-raw-insn out/kernel/kernel | grep -cE '\s(ldadd|ldclr|ldeor|ldset|ldsmax|ldsmin|ldumax|ldumin|swp|cas|casp)[a-z]*\s' || true)
+          echo "ARMv8.1 LSE/CAS instructions in kernel: $LSE"
+          [ "$LSE" -eq 0 ] || { xcrun objdump -d out/kernel/kernel | grep -E '\s(ldadd|swp|cas)[a-z]*\s' | head -n 20; exit 1; }
 
       - name: Package angelica.adt & xnup.bin using remotezip HTTP range fetch
         run: bash scripts/ci-package-payload.sh

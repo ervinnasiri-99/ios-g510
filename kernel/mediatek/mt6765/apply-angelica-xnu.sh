@@ -24,7 +24,10 @@ txt = makeinc.read_text(encoding="utf-8")
 assert "-march=armv8.2-a+crypto" in txt, "MakeInc.def missing MT6781 march line"
 txt = txt.replace(
     "-DARM64_BOARD_CONFIG_MT6781                -march=armv8.2-a+crypto",
-    "-DARM64_BOARD_CONFIG_MT6781 -DMT6765_ANGELICA=1 -DVIVA_EARLY_CONSOLE=1 -march=armv8-a+crc+crypto",
+    # NOTE: `-march` alone is NOT enough with Apple clang: the Darwin default CPU (`apple-m1`)
+    # still adds its features (LSE `ldadd`/`cas`, which trapped as an undefined instruction at
+    # `_lck_grp_reference+0x8` on hardware boot #4). `-mcpu=cortex-a53` replaces the default CPU.
+    "-DARM64_BOARD_CONFIG_MT6781 -DMT6765_ANGELICA=1 -DVIVA_EARLY_CONSOLE=1 -mcpu=cortex-a53+crc+crypto",
 )
 assert "ifneq ($(filter $(PLATFORM),MacOSX),)\nLARGE_MEMORY_DEFINE=-DARM_LARGE_MEMORY=1" in txt
 txt = txt.replace(
