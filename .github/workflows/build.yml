@@ -112,7 +112,8 @@ jobs:
             work/dxb/fakeroot
             work/dxb/venv
             work/kdk-cache
-          key: dxb-macos-latest-13.5-v2
+          key: dxb-macos-latest-13.5-v3
+          restore-keys: dxb-macos-latest-13.5-v2
 
       - name: Install or restore Kernel Debug Kit 13.5 (22G74)
         run: |
@@ -194,9 +195,9 @@ jobs:
           xcrun lipo -info out/kernel/kernel
           touch "$DXB/fakeroot/.firehose-cortex-a53"
           # Fail the build if any ARMv8.1 LSE atomic / CAS instruction survived (Cortex-A53 = ARMv8.0)
-          LSE=$(xcrun objdump -d --no-show-raw-insn out/kernel/kernel | grep -cE '\s(ldadd|ldclr|ldeor|ldset|ldsmax|ldsmin|ldumax|ldumin|swp|cas|casp)[a-z]*\s' || true)
+          LSE=$(xcrun objdump -d --no-show-raw-insn out/kernel/kernel | grep -cE '[[:space:]](ldadd|ldclr|ldeor|ldset|ldsmax|ldsmin|ldumax|ldumin|swp|cas|casp)[a-z]*[[:space:]]' || true)
           echo "ARMv8.1 LSE/CAS instructions in kernel: $LSE"
-          [ "$LSE" -eq 0 ] || { xcrun objdump -d out/kernel/kernel | grep -E '\s(ldadd|swp|cas)[a-z]*\s' | head -n 20; exit 1; }
+          [ "$LSE" -eq 0 ] || { xcrun objdump -d out/kernel/kernel | grep -E '[[:space:]](ldadd|swp|cas)[a-z]*[[:space:]]' | head -n 20; exit 1; }
 
       - name: Package angelica.adt & xnup.bin using remotezip HTTP range fetch
         run: bash scripts/ci-package-payload.sh
@@ -209,7 +210,7 @@ jobs:
             work/dxb/fakeroot
             work/dxb/venv
             work/kdk-cache
-          key: dxb-macos-latest-13.5-v2
+          key: dxb-macos-latest-13.5-v3
 
       - name: Upload XNU build log (always)
         if: always()
