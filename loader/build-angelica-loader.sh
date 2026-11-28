@@ -52,7 +52,8 @@ new_start = """_start:
 \tmsr\tcnthctl_el2, x1
 \tmsr\tcntvoff_el2, xzr
 \tmrs\tx1, S3_4_C12_C9_5\t/* ICC_SRE_EL2 */
-\torr\tx1, x1, #0x9\t\t/* SRE | Enable EL1 access to ICC_SRE_EL1 */
+\torr\tx1, x1, #1\t\t/* SRE */
+\torr\tx1, x1, #8\t\t/* Enable EL1 access to ICC_SRE_EL1 */
 \tmsr\tS3_4_C12_C9_5, x1
 \tisb
 \tmovz\tx1, #0x0800\t\t/* SCTLR_EL1 RES1 bits (0x30d00800), MMU/C/I off, LE */
