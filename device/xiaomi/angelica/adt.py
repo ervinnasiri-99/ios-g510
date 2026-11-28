@@ -44,6 +44,8 @@ def devices(a, ph, phandle, gic_ph, ecid, flags):
         node('eint', [
             ('AAPL,phandle', u32(eint_ph)),
             ('compatible', cstr('mediatek,mt6781-eint')),
+            ('interrupt-controller', b''),
+            ('#interrupt-cells', u32(2)),
             ('reg', io(0x1000b000, 0x1000)),
             ('interrupt-parent', u32(gic_ph)),
             ('interrupts', spi(171, IRQ_LEVEL_HIGH)),
