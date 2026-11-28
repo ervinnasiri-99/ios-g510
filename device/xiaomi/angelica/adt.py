@@ -21,7 +21,11 @@ ABOUT = dict(serial='MAPPLE0000000000', model='M2006C3MG', region='Global', regu
 def devices(a, ph, phandle, gic_ph, ecid, flags):
     """/arm-io devices for Xiaomi Redmi 9C (angelica / MT6765G)."""
     node, cstr, u32, spi, io = a.node, a.cstr, a.u32, a.spi, a.io
-    IRQ_EDGE_RISING, IRQ_LEVEL_HIGH = a.IRQ_EDGE_RISING, a.IRQ_LEVEL_HIGH
+    IRQ_EDGE_RISING, IRQ_EDGE_FALLING, IRQ_LEVEL_HIGH = (
+        a.IRQ_EDGE_RISING,
+        a.IRQ_EDGE_FALLING,
+        a.IRQ_LEVEL_HIGH,
+    )
     HID_CSMR_POWER, HID_CSMR_VOLUME_UP, HID_CSMR_VOLUME_DOWN = (
         a.HID_CSMR_POWER,
         a.HID_CSMR_VOLUME_UP,
@@ -78,5 +82,17 @@ def devices(a, ph, phandle, gic_ph, ecid, flags):
                     ('keymap', u32(0, HID_CSMR_POWER, 1, HID_CSMR_VOLUME_UP)),
                 ]),
             ]),
+        ]),
+        # FocalTech FT8006S / FT8632 flashless TDDI touch over SPI3 bit-bang GPIO (720x1600)
+        # MOSI=23, MISO=21, CLK=24, CS=22, RST=174, INT=GPIO0 (EINT 13 edge-falling)
+        node('touch', [
+            ph(),
+            ('compatible', cstr('focaltech,ft8006s')),
+            ('spi-gpios', u32(23, 21, 24, 22)),
+            ('reset-gpios', u32(174)),
+            ('int-gpio', u32(0)),
+            ('interrupt-parent', u32(eint_ph)),
+            ('interrupts', u32(13, IRQ_EDGE_FALLING)),
+            ('panel-size', u32(720, 1600)),
         ]),
     ]

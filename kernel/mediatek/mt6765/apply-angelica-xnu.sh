@@ -7,6 +7,7 @@ set -euo pipefail
 XNU_DIR="${1:?usage: apply-angelica-xnu.sh <path-to-xnu-tree>}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cp "$SCRIPT_DIR/mtk_msdc_patch.h" "$XNU_DIR/bsd/dev/mtk_msdc_patch.h"
+cp "$SCRIPT_DIR/FT8632Touch.cpp" "$XNU_DIR/iokit/Kernel/arm/hid/FT8632Touch.cpp"
 
 echo "== Patching XNU tree at $XNU_DIR for MT6765G (8x Cortex-A53 ARMv8.0-A, 4K pages, 720x1600 FB) =="
 
@@ -558,6 +559,76 @@ new_pw_sub = """#if !defined(MT6765_ANGELICA)
 assert old_pw_sub in pwtxt, "MTKPwrap.cpp sub-driver start block not matched"
 pwtxt = pwtxt.replace(old_pw_sub, new_pw_sub, 1)
 pwrap.write_text(pwtxt, encoding="utf-8")
+
+# 14. Register FT8632Touch (FocalTech FT8006S SPI3 flashless TDDI touch driver) and BSD rootfs
+#     firmware file reader (`angelica_read_fw_file`) for MT6765_ANGELICA.
+files_arm64 = xnu / "iokit/conf/files.arm64"
+fatxt = files_arm64.read_text(encoding="utf-8")
+m_ili = re.search(r"^iokit/Kernel/arm/hid/ILI7807S\.cpp\s+optional iokitcpp$", fatxt, re.M)
+assert m_ili, "iokit/conf/files.arm64 missing ILI7807S.cpp line"
+fatxt = fatxt[:m_ili.end()] + "\niokit/Kernel/arm/hid/FT8632Touch.cpp                       optional iokitcpp" + fatxt[m_ili.end():]
+files_arm64.write_text(fatxt, encoding="utf-8")
+
+kct = xnu / "iokit/KernelConfigTables.cpp"
+kcttxt = kct.read_text(encoding="utf-8")
+old_ili_kct = """    "   {"
+    "     'IOClass'         = ILI7807S;"
+    "     'IOProviderClass' = IOPlatformDevice;"
+    "     'IONameMatch'     = 'ilitek,ili7807s';"
+    "   },\""""
+new_ili_kct = old_ili_kct + """
+    "   {"
+    "     'IOClass'         = FT8632Touch;"
+    "     'IOProviderClass' = IOPlatformDevice;"
+    "     'IONameMatch'     = 'focaltech,ft8006s';"
+    "   },\""""
+assert old_ili_kct in kcttxt, "iokit/KernelConfigTables.cpp missing ILI7807S personality"
+kct.write_text(kcttxt.replace(old_ili_kct, new_ili_kct, 1), encoding="utf-8")
+
+wifi = xnu / "bsd/dev/mt6631_wifi.c"
+wftxt = wifi.read_text(encoding="utf-8")
+old_wf_end = "#endif /* ARM64_BOARD_CONFIG_MT6781 */"
+angelica_fw_fn = """
+#if defined(MT6765_ANGELICA)
+int angelica_read_fw_file(const char *path, void *buf, uint32_t max_len, uint32_t *out_len);
+
+int
+angelica_read_fw_file(const char *path, void *buf, uint32_t max_len, uint32_t *out_len)
+{
+\tif (path == NULL || buf == NULL || max_len == 0 || rootvnode == NULLVP) {
+\t\treturn ENXIO;
+\t}
+\tvfs_context_t ctx = vfs_context_kernel();
+\tvnode_t vp = NULLVP;
+\tint err = vnode_open(path, FREAD, 0, 0, &vp, ctx);
+\tif (err != 0) {
+\t\treturn err;
+\t}
+\toff_t size = 0;
+\t(void)vnode_size(vp, &size, ctx);
+\tif (size <= 0 || (uint64_t)size > (uint64_t)max_len) {
+\t\tvnode_close(vp, FREAD, ctx);
+\t\treturn (size <= 0) ? ENOENT : EFBIG;
+\t}
+\tint resid = 0;
+\terr = vn_rdwr(UIO_READ, vp, (caddr_t)buf, (int)size, 0, UIO_SYSSPACE,
+\t    IO_NOAUTH | IO_UNIT, vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
+\tvnode_close(vp, FREAD, ctx);
+\tif (err != 0) {
+\t\treturn err;
+\t}
+\tif (resid != 0) {
+\t\treturn EIO;
+\t}
+\tif (out_len != NULL) {
+\t\t*out_len = (uint32_t)size;
+\t}
+\treturn 0;
+}
+#endif /* MT6765_ANGELICA */
+#endif /* ARM64_BOARD_CONFIG_MT6781 */"""
+assert old_wf_end in wftxt, "bsd/dev/mt6631_wifi.c missing closing #endif"
+wifi.write_text(wftxt.replace(old_wf_end, angelica_fw_fn, 1), encoding="utf-8")
 
 print("Successfully applied MT6765G / angelica patches to XNU tree.")
 PY

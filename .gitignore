@@ -18,6 +18,8 @@ TRACKER_QUEUE.md
 *.im4p
 *.img
 *.bin
+*.zip
+*.fdmdownload
 !trusted-key.pub.bin
 local.toml
 unixnu.local.toml
