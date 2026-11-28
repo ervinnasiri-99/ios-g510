@@ -463,6 +463,32 @@ assert old_sp1 in slehtxt, "sleh_synchronous_sp1 pattern not matched"
 slehtxt = slehtxt.replace(old_sp1, new_sp1, 1)
 sleh.write_text(slehtxt, encoding="utf-8")
 
+# 8. osfmk/arm64/arm_init.c:
+#    Keep the early framebuffer console available through the post-kprintf bootstrap and mark
+#    the boundary between major initialization calls so a reset can be localized on-device.
+arm_init = xnu / "osfmk/arm64/arm_init.c"
+armtxt = arm_init.read_text(encoding="utf-8")
+old_arm_console = """\tearly_console_mark(20, "kprintf startup complete");
+\tif (serial_exists) {
+\t\tearly_console_disable();
+\t}
+"""
+new_arm_console = """\tearly_console_mark(20, "kprintf startup complete");
+"""
+assert old_arm_console in armtxt, "arm_init.c kprintf/early console block not matched"
+armtxt = armtxt.replace(old_arm_console, new_arm_console, 1)
+for old, new in [
+    ("\tPE_create_console();", '\tearly_console_mark(21, "creating console");\n\tPE_create_console();\n\tearly_console_mark(22, "console created");'),
+    ("\tPE_init_printf(FALSE);", '\tPE_init_printf(FALSE);\n\tearly_console_mark(23, "printf console ready");'),
+    ("\tcpu_machine_idle_init(TRUE);", '\tcpu_machine_idle_init(TRUE);\n\tearly_console_mark(24, "machine idle initialized");'),
+    ("\tPE_init_platform(TRUE, &BootCpuData);", '\tPE_init_platform(TRUE, &BootCpuData);\n\tearly_console_mark(25, "late platform init complete");'),
+    ("\tcpu_timebase_init(TRUE);", '\tcpu_timebase_init(TRUE);\n\tearly_console_mark(26, "CPU timebase initialized");'),
+    ("\tmachine_startup(args);", '\tearly_console_mark(27, "entering machine_startup");\n\tif (serial_exists) {\n\t\tearly_console_disable();\n\t}\n\tmachine_startup(args);'),
+]:
+    assert old in armtxt, "arm_init.c checkpoint target not matched: " + old.strip()
+    armtxt = armtxt.replace(old, new, 1)
+arm_init.write_text(armtxt, encoding="utf-8")
+
 # 9. osfmk/arm/commpage/commpage_asm.s:
 #    Replace the two ARMv8.1 LSE `casa` trylock instructions in `_pfz_trylock_and_enqueue` and
 #    `_pfz_trylock_and_dequeue` with ARMv8.0 LL/SC (`ldaxr`/`stxr`/`clrex`) for Cortex-A53.
