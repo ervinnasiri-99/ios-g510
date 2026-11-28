@@ -14,7 +14,12 @@
 
 static LCK_GRP_DECLARE(angelica_lse_grp, "angelica_lse");
 static LCK_MTX_DECLARE(angelica_lse_mtx, &angelica_lse_grp);
-static uint64_t angelica_lse_count = 0;
+uint64_t angelica_lse_count = 0;
+uint64_t angelica_last_uabort_pc = 0;
+uint64_t angelica_last_uabort_far = 0;
+uint64_t angelica_last_uabort_lr = 0;
+uint32_t angelica_last_uabort_esr = 0;
+uint32_t angelica_last_uabort_insn = 0;
 static uint32_t angelica_sigill_logged = 0;
 
 static inline uint64_t
@@ -214,10 +219,15 @@ angelica_emulate_el0_insn(arm_saved_state_t *state, uint32_t insn)
 		goto done;
 	}
 
+	angelica_last_uabort_pc = get_saved_state_pc(state);
+	angelica_last_uabort_far = 0;
+	angelica_last_uabort_lr = saved_state64(state)->lr;
+	angelica_last_uabort_esr = 0;
+	angelica_last_uabort_insn = insn;
 	if (angelica_sigill_logged < 24u) {
 		angelica_sigill_logged++;
 		printf("ANGELICA EL0 SIGILL: pc=0x%llx insn=0x%08x\n",
-		    (unsigned long long)get_saved_state_pc(state), insn);
+		    (unsigned long long)angelica_last_uabort_pc, insn);
 	}
 	return FALSE;
 

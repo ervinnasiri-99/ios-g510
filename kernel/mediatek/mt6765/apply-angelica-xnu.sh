@@ -348,6 +348,18 @@ slehtxt = slehtxt.replace(
     1,
 )
 slehtxt = slehtxt.replace(old_uncat, new_uncat, 1)
+old_uabort = """\tcodes[1] = fault_addr;"""
+new_uabort = """\tcodes[1] = fault_addr;
+#if defined(MT6765_ANGELICA)
+\tangelica_last_uabort_pc = get_saved_state_pc(state);
+\tangelica_last_uabort_far = (uint64_t)fault_addr;
+\tangelica_last_uabort_lr = is_saved_state64(state) ? saved_state64(state)->lr : 0;
+\tangelica_last_uabort_esr = esr;
+\tangelica_last_uabort_insn = 0;
+\t(void)copyin((user_addr_t)angelica_last_uabort_pc, &angelica_last_uabort_insn, sizeof(angelica_last_uabort_insn));
+#endif"""
+assert old_uabort in slehtxt, "handle_user_abort codes[1] pattern not matched in sleh.c"
+slehtxt = slehtxt.replace(old_uabort, new_uabort, 1)
 old_sync = """\tASSERT_CONTEXT_SANITY(context);
 
 \ttask_vtimer_check(thread);"""
@@ -644,6 +656,32 @@ angelica_read_fw_file(const char *path, void *buf, uint32_t max_len, uint32_t *o
 #endif /* ARM64_BOARD_CONFIG_MT6781 */"""
 assert old_wf_end in wftxt, "bsd/dev/mt6631_wifi.c missing closing #endif"
 wifi.write_text(wftxt.replace(old_wf_end, angelica_fw_fn, 1), encoding="utf-8")
+
+# 15. bsd/kern/kern_exit.c: append last EL0 abort PC/FAR/ESR/LR/INSN/LSE count to critical-proc exit panic
+kexit = xnu / "bsd/kern/kern_exit.c"
+ketxt = kexit.read_text(encoding="utf-8")
+old_ke = """\tchar prefix_str_buf[128];
+
+\tif (p == initproc) {"""
+new_ke = """\tchar prefix_str_buf[256];
+#if defined(MT6765_ANGELICA)
+\textern uint64_t angelica_lse_count, angelica_last_uabort_pc, angelica_last_uabort_far, angelica_last_uabort_lr;
+\textern uint32_t angelica_last_uabort_esr, angelica_last_uabort_insn;
+#endif
+
+\tif (p == initproc) {"""
+assert old_ke in ketxt, "kern_exit.c prefix_str_buf not matched"
+ketxt = ketxt.replace(old_ke, new_ke, 1)
+old_ke_fmt = '\t\tsnprintf(prefix_str_buf, sizeof(prefix_str_buf), "%s[%d] exited", p->p_name, proc_getpid(p));'
+new_ke_fmt = """#if defined(MT6765_ANGELICA)
+\t\tsnprintf(prefix_str_buf, sizeof(prefix_str_buf), "%s[%d] exited (pc=0x%llx far=0x%llx esr=0x%x lr=0x%llx insn=0x%08x lse=%llu)",
+\t\t    p->p_name, proc_getpid(p), angelica_last_uabort_pc, angelica_last_uabort_far,
+\t\t    angelica_last_uabort_esr, angelica_last_uabort_lr, angelica_last_uabort_insn, angelica_lse_count);
+#else
+\t\tsnprintf(prefix_str_buf, sizeof(prefix_str_buf), "%s[%d] exited", p->p_name, proc_getpid(p));
+#endif"""
+assert old_ke_fmt in ketxt, "kern_exit.c snprintf not matched"
+kexit.write_text(ketxt.replace(old_ke_fmt, new_ke_fmt, 1), encoding="utf-8")
 
 print("Successfully applied MT6765G / angelica patches to XNU tree.")
 PY
