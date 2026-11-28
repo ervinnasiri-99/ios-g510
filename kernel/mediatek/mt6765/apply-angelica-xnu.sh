@@ -393,5 +393,17 @@ new_comp = "#if XNU_TARGET_OS_OSX && defined(ARM_LARGE_MEMORY)\n\n\tif (vm_compr
 assert old_comp in vmctxt, "vm_compressor.c compressor_pool_size block not matched"
 vmc.write_text(vmctxt.replace(old_comp, new_comp, 1), encoding="utf-8")
 
+# 11. osfmk/arm/pmap/pmap.c:
+#     On 4K hardware pages with 16K logical VM pages (`PAGE_RATIO == 4`), `write_pte_fast()`
+#     requires 32-byte (`4 * sizeof(pt_entry_t)`) aligned `ptep` (i.e. 16K-aligned VA).
+#     `pmap_create_commpages()` picked `text_leaf_index = random() % num_ptes` at 4K granularity
+#     (75% chance of failing `((uintptr_t)ptep) & 0x1f`). Align `text_leaf_index` to `PAGE_RATIO`.
+pmapc = xnu / "osfmk/arm/pmap/pmap.c"
+pmaptxt = pmapc.read_text(encoding="utf-8")
+old_pfz = "\t\tint text_leaf_index = random() % num_ptes;"
+new_pfz = "\t\tint text_leaf_index = (random() % num_ptes) & ~(int)(PAGE_RATIO - 1);"
+assert old_pfz in pmaptxt, "pmap.c commpage text_leaf_index pattern not matched"
+pmapc.write_text(pmaptxt.replace(old_pfz, new_pfz, 1), encoding="utf-8")
+
 print("Successfully applied MT6765G / angelica patches to XNU tree.")
 PY
