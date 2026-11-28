@@ -3,11 +3,12 @@
 # Verified from live `/proc/device-tree` & `atag,videolfb` on M2006C3MG.
 
 # 3 GiB physical DRAM: 0x40000000 .. 0xFFFFFFFF.
-# Below 0x80000000: ATF (0x47d80000), ramoops (0x47c90000), LK framebuffer (0x7ec50000), TEE secmem.
-# Above 0xD0000000: MediaTek LK mblock top-down EMI-MPU-locked carveouts (MD1 LTE modem
-# MOLY_LR12A_R3_MP_V134_1_P69.bin, TEE, SSPM, SCP) which silently drop AP writes if allocated by XNU.
-# Keeping XNU in 0x80000000 .. 0xD0000000 (1,280 MiB) guarantees 100% EMI-MPU-clean writable DRAM.
-RAM = (0x80000000, 0x50000000)
+# Verified live from `/proc/iomem` in OrangeFox Recovery on M2006C3MG:
+#   - 0x80000000 .. 0xCFFFFFFF has 8 MediaTek mblock EMI-MPU holes (8f000000, 8fa00000,
+#     9fee0000, be000000, bf000000, bfc00000, bfe00000, bff80000, cfffb000).
+#   - 0xD0000000 .. 0xFB7FFFFF (696 MiB = 0x2B800000) is the largest 100% contiguous,
+#     hole-free, EMI-MPU-clean System RAM window on the device.
+RAM = (0xd0000000, 0x2b800000)
 
 # LK video-mode panel (`ft8006s_vdo_hdp_boe_helitai_drv`): 720x1600 @ 60.15 Hz, 736px padded pitch = 2944 B.
 FB = dict(base=0x7ec50000, width=720, height=1600, stride=2944)
