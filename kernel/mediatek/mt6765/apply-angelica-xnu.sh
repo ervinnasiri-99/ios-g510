@@ -13,15 +13,24 @@ import pathlib, re, sys
 
 xnu = pathlib.Path(sys.argv[1])
 
-# 1. makedefs/MakeInc.def: Cortex-A53 is ARMv8.0-A + CRC + Crypto (NO armv8.2 LSE atomics!)
-#    Note: omit VIVA_EARLY_CONSOLE=1 because its start.s/arm_vm_init.c hooks assume 16K 32MB L2 blocks
-#    and viva's 0x7bc10000 FB; standard XNU 4K-page `video_console` maps 0x7ec50000 cleanly via boot_args!
+# 1. makedefs/MakeInc.def:
+#    - Cortex-A53 is ARMv8.0-A + CRC + Crypto (NO armv8.2 LSE atomics!)
+#    - Keep iOS 38-bit 4K kernel link VA (`0xfffffff007004000`, `-UARM_LARGE_MEMORY`) even when
+#      compiling with `PLATFORM=MacOSX` on GitHub Actions! Otherwise `MakeInc.def` switches to
+#      macOS's 41-bit `0xfffffe0007004000` (`ARM_LARGE_MEMORY=1`), which faults immediately under
+#      4K-page `T1SZ_BOOT = 26` (`0xffffffc000000000..0xffffffffffffffff`)!
 makeinc = xnu / "makedefs/MakeInc.def"
 txt = makeinc.read_text(encoding="utf-8")
 assert "-march=armv8.2-a+crypto" in txt, "MakeInc.def missing MT6781 march line"
 txt = txt.replace(
     "-DARM64_BOARD_CONFIG_MT6781                -march=armv8.2-a+crypto",
     "-DARM64_BOARD_CONFIG_MT6781 -DMT6765_ANGELICA=1 -march=armv8-a+crc+crypto",
+)
+assert "ifneq ($(filter $(PLATFORM),MacOSX),)\nLARGE_MEMORY_DEFINE=-DARM_LARGE_MEMORY=1" in txt
+txt = txt.replace(
+    "ifneq ($(filter $(PLATFORM),MacOSX),)\nLARGE_MEMORY_DEFINE=-DARM_LARGE_MEMORY=1",
+    "ifneq ($(filter $(PLATFORM),MacOSX_16K_LARGE_ONLY),)\nLARGE_MEMORY_DEFINE=-DARM_LARGE_MEMORY=1",
+    1,
 )
 makeinc.write_text(txt, encoding="utf-8")
 
@@ -122,6 +131,50 @@ mcputxt = mcputxt.replace(
     '((cpu->midr >> 4) & 0xfff) == 0xd05 ? "A55" : ((cpu->midr >> 4) & 0xfff) == 0xd03 ? "A53" : "?"',
 )
 mcpu.write_text(mcputxt, encoding="utf-8")
+
+# 8. osfmk/arm64/start.s: draw an 8px visual indicator on 0x7ec50000 (GREEN on start_first_cpu entry,
+#    RED if LowExceptionVectorBase ever catches a pre-console early exception so it is never silent!)
+starts = xnu / "osfmk/arm64/start.s"
+stxt = starts.read_text(encoding="utf-8")
+old_lowvec = """LEXT(LowExceptionVectorBase)
+\t/* EL1 SP 0 */
+\tb\t\t."""
+new_lowvec = """LEXT(LowExceptionVectorBase)
+\t/* EL1 SP 0: paint top rows RED on 0x7ec50000 if MMU is off, else spin */
+\tmrs\t\tx9, SCTLR_EL1
+\ttbnz\tx9, #0, 9f
+\tmovz\tx10, #0x0000
+\tmovk\tx10, #0x7ec5, lsl #16
+\tmovz\tw11, #0x0000
+\tmovk\tw11, #0xffff, lsl #16
+\tmov\t\tx12, #(736 * 12)
+8:\tstr\t\tw11, [x10], #4
+\tsubs\tx12, x12, #1
+\tb.ne\t8b
+\tdsb\t\tsy
+9:\tb\t\t9b"""
+assert old_lowvec in stxt, "LowExceptionVectorBase pattern not matched in start.s"
+stxt = stxt.replace(old_lowvec, new_lowvec, 1)
+
+old_sfc = """LEXT(start_first_cpu)
+
+\t// Unlock the core for debugging"""
+new_sfc = """LEXT(start_first_cpu)
+\t/* Paint top 8 rows GREEN (0xFF00FF00) on 0x7ec50000 proving XNU start_first_cpu entry */
+\tmovz\tx9, #0x0000
+\tmovk\tx9, #0x7ec5, lsl #16
+\tmovz\tw10, #0xff00
+\tmovk\tw10, #0xff00, lsl #16
+\tmov\t\tx11, #(736 * 8)
+7:\tstr\t\tw10, [x9], #4
+\tsubs\tx11, x11, #1
+\tb.ne\t7b
+\tdsb\t\tsy
+
+\t// Unlock the core for debugging"""
+assert old_sfc in stxt, "start_first_cpu pattern not matched in start.s"
+stxt = stxt.replace(old_sfc, new_sfc, 1)
+starts.write_text(stxt, encoding="utf-8")
 
 print("Successfully applied MT6765G / angelica patches to XNU tree.")
 PY
