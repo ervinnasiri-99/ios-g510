@@ -24,6 +24,52 @@ trap 'rm -rf "$SHIM_WORK"' EXIT
 cp -R "$MAPLE_LOADER_DIR/shim/." "$SHIM_WORK/"
 cp "$REPO_ROOT/loader/angelica_shim.c" "$SHIM_WORK/angelica_shim.c"
 
+# Patch shim/start.S to drop cleanly from EL2 -> EL1h on MT6765G (Redmi 9C enters at CurrentEL=2!)
+python3 - "$SHIM_WORK/start.S" <<'PY'
+import sys
+p = sys.argv[1]
+txt = open(p, "r", encoding="utf-8").read()
+old_start = """_start:
+\tmsr\tdaifset, #0xf
+\tmov\tx19, x0\t\t\t/* DTB pointer from ABL */"""
+
+new_start = """_start:
+\tmsr\tdaifset, #0xf
+\tmov\tx19, x0\t\t\t/* DTB pointer from LK */
+\tmrs\tx1, CurrentEL
+\tcmp\tx1, #0x8\t\t/* EL2? Drop to EL1h before shim & XNU */
+\tb.ne\t.Langelica_at_el1
+\tmrs\tx1, midr_el1
+\tmsr\tvpidr_el2, x1
+\tmrs\tx1, mpidr_el1
+\tmsr\tvmpidr_el2, x1
+\tmov\tx1, #(1 << 31)\t\t/* HCR_EL2.RW = AArch64 EL1, stage-2 off */
+\tmsr\thcr_el2, x1
+\tmsr\tvttbr_el2, xzr
+\tmsr\tcptr_el2, xzr
+\tmsr\tmdcr_el2, xzr
+\tmov\tx1, #3\t\t\t/* CNTHCTL_EL2: EL1PCTEN | EL1PCEN */
+\tmsr\tcnthctl_el2, x1
+\tmsr\tcntvoff_el2, xzr
+\tmrs\tx1, S3_4_C12_C9_5\t/* ICC_SRE_EL2 */
+\torr\tx1, x1, #0x9\t\t/* SRE | Enable EL1 access to ICC_SRE_EL1 */
+\tmsr\tS3_4_C12_C9_5, x1
+\tisb
+\tmovz\tx1, #0x0800\t\t/* SCTLR_EL1 RES1 bits (0x30d00800), MMU/C/I off, LE */
+\tmovk\tx1, #0x30d0, lsl #16
+\tmsr\tsctlr_el1, x1
+\tisb
+\tadr\tx1, .Langelica_at_el1
+\tmsr\telr_el2, x1
+\tmov\tx1, #0x3c5\t\t/* SPSR_EL2: EL1h, DAIF masked */
+\tmsr\tspsr_el2, x1
+\teret
+.Langelica_at_el1:"""
+
+assert old_start in txt, "unexpected shim/start.S _start header"
+open(p, "w", encoding="utf-8").write(txt.replace(old_start, new_start, 1))
+PY
+
 # Patch console.h in working copy with exact verified angelica framebuffer geometry
 python3 - "$SHIM_WORK/console.h" <<'PY'
 import sys
@@ -75,21 +121,8 @@ mkdir -p "$LDR_WORK/mtk/loader" "$LDR_WORK/shim"
 cp -R "$MAPLE_LOADER_DIR/mtk/loader/." "$LDR_WORK/mtk/loader/"
 cp "$MAPLE_LOADER_DIR/shim/bootrec.h" "$LDR_WORK/shim/"
 
-# Generate 8x16 bitmap font header from Terminus BDF or clean fallback ASCII 8x16 font
-python3 - "$LDR_WORK/mtk/loader/font8x16.h" <<'PY'
-import sys
-# Minimal clean 8x16 bitmap font array (256 * 16 bytes) for mtkloader fbcon diagnostics
-out = ["#ifndef FONT8X16_H", "#define FONT8X16_H", "#include <stdint.h>", "static const uint8_t font8x16[128][16] = {"]
-for ch in range(128):
-    if 33 <= ch <= 126:
-        row = [0x00,0x00,0x7e,0x42,0x42,0x7e,0x42,0x42,0x7e,0x00,0x00,0x00,0x00,0x00,0x00,0x00]
-    else:
-        row = [0x00]*16
-    out.append("  {" + ",".join(f"0x{b:02x}" for b in row) + "},")
-out.append("};")
-out.append("#endif")
-open(sys.argv[1], "w", encoding="utf-8").write("\n".join(out) + "\n")
-PY
+# Copy the real crisp 8x16 ASCII bitmap font from shim/font.h (`font8x16[ch - 0x20]`) for mtkloader menus!
+cp "$MAPLE_LOADER_DIR/shim/font.h" "$LDR_WORK/mtk/loader/font8x16.h"
 
 # Patch mtkdbg.h & mtkloader.c in working copy for angelica's live ramoops (0x47c90000),
 # LK FB (0x7ec50000, pitch 2944, 720x1600), MT6765 disp_ovl0@1400b000, and DTB-below-ramdisk layout

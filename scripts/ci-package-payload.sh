@@ -28,20 +28,34 @@ echo "== [2/4] Decoding LZFSE DeviceTree.d22ap.im4p -> d22ap.adt =="
 python3 "$BM/tools/extract-dt.py" "$OUT_K/d22ap.mini.ipsw" "$OUT_K/d22ap.adt"
 rm -rf "$OUT_K/d22ap.mini.ipsw" "$OUT_K/ipsw_dt"
 
-echo "== [3/4] Generating angelica.adt (MT6765G, GICR 0x0c100000, FB 0x7ec50000 720x1600 stride=2944) =="
-D22AP_ADT="$OUT_K/d22ap.adt" python3 "$BM/tools/mkadt.py" "$OUT_K/angelica.adt" \
+echo "== [3/4] Generating angelica.adt (MT6765G 2x4 Cortex-A53 MPIDRs 0x000..0x003,0x100..0x103, GICR 0x0c100000) =="
+MKADT_WORK="$OUT_K/mkadt_angelica.py"
+python3 - "$BM/tools/mkadt.py" "$MKADT_WORK" <<'PY'
+import sys
+src, dst = sys.argv[1], sys.argv[2]
+txt = open(src, "r", encoding="utf-8").read()
+old_reg = "('reg', u32(core << 8)),"
+new_reg = "('reg', u32((0x100 | (core - 4)) if core >= 4 else core)),"
+assert old_reg in txt, "mkadt.py cpu reg pattern not found"
+# Ensure mkadt.py finds its sibling `adt.py` module in $BM/tools
+hdr = f"import sys as _s; _s.path.insert(0, {repr(src.rsplit('/', 1)[0])})\n"
+open(dst, "w", encoding="utf-8").write(hdr + txt.replace(old_reg, new_reg, 1))
+PY
+
+D22AP_ADT="$OUT_K/d22ap.adt" python3 "$MKADT_WORK" "$OUT_K/angelica.adt" \
   --soc="$REPO_ROOT/device/xiaomi/angelica/soc_mt6765.py" \
   --device="$REPO_ROOT/device/xiaomi/angelica/adt.py" \
   --canvas=720x1600 --audio --haptics
+rm -f "$MKADT_WORK"
 
 CMDLINE="debug=0xc serial=3 keepsyms=1 -enable_kprintf_spam -noprogress -v vm_compressor=2 wdt=-1 amfi_get_out_of_my_way=1 launchd_unsecure_cache=1 ignition_level=1 -no_slto_panic cpus=8 mp_bootrec=0 mp_mem4g=0 mp_fb_native=1 mp_fb_flip=0 mp_fb_bloff=0 mp_cpufreq=0 mp_gpu=0"
 
-echo "== [4/4] Packing xnu.bin and xnup.bin (angelica-shim.Image + kernel + xnu.bin) =="
+echo "== [4/4] Packing xnu.bin and xnup.bin (angelica-shim.Image + xnu.bin) =="
 python3 "$BM/tools/mkpayload.py" "$OUT_K/kernel" "$OUT_K/angelica.adt" \
   "$OUT_K/xnu.bin" --cmdline "$CMDLINE"
 
 python3 "$BM/tools/mkxnup.py" -o "$OUT_K/xnup.bin" --kernel-version "mapple-mt6765-angelica" \
-  kernel="$OUT_K/kernel" shim="$OUT_L/angelica-shim.Image" xnu="$OUT_K/xnu.bin"
+  shim="$OUT_L/angelica-shim.Image" xnu="$OUT_K/xnu.bin"
 
 rm -f "$OUT_K/d22ap.adt"
 (cd "$OUT_K" && shasum -a 256 kernel angelica.adt xnu.bin xnup.bin | tee SHA256SUMS.kernel)

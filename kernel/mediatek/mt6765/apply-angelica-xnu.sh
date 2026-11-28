@@ -14,12 +14,14 @@ import pathlib, re, sys
 xnu = pathlib.Path(sys.argv[1])
 
 # 1. makedefs/MakeInc.def: Cortex-A53 is ARMv8.0-A + CRC + Crypto (NO armv8.2 LSE atomics!)
+#    Note: omit VIVA_EARLY_CONSOLE=1 because its start.s/arm_vm_init.c hooks assume 16K 32MB L2 blocks
+#    and viva's 0x7bc10000 FB; standard XNU 4K-page `video_console` maps 0x7ec50000 cleanly via boot_args!
 makeinc = xnu / "makedefs/MakeInc.def"
 txt = makeinc.read_text(encoding="utf-8")
 assert "-march=armv8.2-a+crypto" in txt, "MakeInc.def missing MT6781 march line"
 txt = txt.replace(
     "-DARM64_BOARD_CONFIG_MT6781                -march=armv8.2-a+crypto",
-    "-DARM64_BOARD_CONFIG_MT6781 -DMT6765_ANGELICA=1 -DVIVA_EARLY_CONSOLE=1 -march=armv8-a+crc+crypto",
+    "-DARM64_BOARD_CONFIG_MT6781 -DMT6765_ANGELICA=1 -march=armv8-a+crc+crypto",
 )
 makeinc.write_text(txt, encoding="utf-8")
 
@@ -111,6 +113,15 @@ vctxt = vctxt.replace("{ 0x18181818, 0x7C1F7C1F, 0x00FF00FF, 0x3FF003FF }", "{ 0
 vctxt = vctxt.replace("{ 0xb4b4b4b4, 0x03FF03FF, 0x0000FFFF, 0x000FFFFF }", "{ 0xb4b4b4b4, 0x03FF03FF, 0xFF00FFFF, 0x000FFFFF }")
 vctxt = vctxt.replace("{ 0x00000000, 0x7FFF7FFF, 0x00FFFFFF, 0x3FFFFFFF }", "{ 0x00000000, 0x7FFF7FFF, 0xFFFFFFFF, 0x3FFFFFFF }")
 vc.write_text(vctxt, encoding="utf-8")
+
+# 7. iokit/Kernel/arm/MappleCPU.cpp: recognize ARM Cortex-A53 (part 0xd03) in SMP startup log
+mcpu = xnu / "iokit/Kernel/arm/MappleCPU.cpp"
+mcputxt = mcpu.read_text(encoding="utf-8")
+mcputxt = mcputxt.replace(
+    '((cpu->midr >> 4) & 0xfff) == 0xd05 ? "A55" : "?"',
+    '((cpu->midr >> 4) & 0xfff) == 0xd05 ? "A55" : ((cpu->midr >> 4) & 0xfff) == 0xd03 ? "A53" : "?"',
+)
+mcpu.write_text(mcputxt, encoding="utf-8")
 
 print("Successfully applied MT6765G / angelica patches to XNU tree.")
 PY

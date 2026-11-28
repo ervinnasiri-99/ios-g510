@@ -27,7 +27,6 @@ def devices(a, ph, phandle, gic_ph, ecid, flags):
         a.HID_CSMR_VOLUME_UP,
         a.HID_CSMR_VOLUME_DOWN,
     )
-    eint_ph = next(phandle)
     return [
         node('emmc-log', [
             ph(),
@@ -41,30 +40,8 @@ def devices(a, ph, phandle, gic_ph, ecid, flags):
             ('compatible', cstr('mediatek,mt6781-keypad')),
             ('reg', io(0x10010000, 0x1000)),
             ('interrupt-parent', u32(gic_ph)),
-            ('interrupts', spi(0x49, IRQ_EDGE_RISING)),
-            ('keymap', u32(1, HID_CSMR_VOLUME_DOWN)),
+            # Verified from angelica boot.img DTB: /kp@10010000 interrupts = <0 180 2> (GIC SPI 180)
+            ('interrupts', spi(180, IRQ_EDGE_RISING)),
+            ('keymap', u32(0, HID_CSMR_VOLUME_DOWN, 1, HID_CSMR_VOLUME_DOWN)),
         ]),
-        node('eint', [
-            ('AAPL,phandle', u32(eint_ph)),
-            ('compatible', cstr('mediatek,mt6781-eint')),
-            ('reg', io(0x1000b000, 0x1000)),
-            ('interrupt-controller', b''),
-            ('#interrupt-cells', u32(2)),
-            ('interrupt-parent', u32(gic_ph)),
-            ('interrupts', spi(0xba, IRQ_LEVEL_HIGH)),
-        ]),
-        node('pwrap', [
-            ph(),
-            ('compatible', cstr('mediatek,mt6781-pwrap')),
-            ('reg', io(0x1000d000, 0x1000)),
-        ], [node('pmic', [
-            ph(),
-            ('compatible', cstr('mediatek,mt6358-pmic')),
-            ('interrupt-parent', u32(eint_ph)),
-            ('interrupts', u32(144, IRQ_LEVEL_HIGH)),
-        ], [node('keys', [
-            ph(),
-            ('compatible', cstr('mediatek,mt6358-keys')),
-            ('keymap', u32(0, HID_CSMR_POWER, 1, HID_CSMR_VOLUME_UP)),
-        ])])]),
     ]

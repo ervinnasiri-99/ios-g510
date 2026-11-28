@@ -84,13 +84,15 @@ static void __attribute__((noreturn)) halt_or_fastboot_wait(void)
 
 void exc_handler(uint64_t slot, uint64_t *regs)
 {
+    uint32_t el = (uint32_t)(rsr("CurrentEL") >> 2);
     con_clear(BLUE);
     con_str("PANIC", "angelica shim exception (auto-fastboot armed)");
-    con_hex2("SLOT", "n=", (uint32_t)slot, "cpu=", (uint32_t)rsr("mpidr_el1"));
+    con_hex2("SLOT/EL", "n=", (uint32_t)slot, "el=", el);
+    con_hex("MPIDR", rsr("mpidr_el1"));
     con_str("STAGE", stage);
-    con_hex("ESR", rsr("esr_el1"));
-    con_hex("ELR", rsr("elr_el1"));
-    con_hex("FAR", rsr("far_el1"));
+    con_hex("ESR", el == 2 ? rsr("esr_el2") : rsr("esr_el1"));
+    con_hex("ELR", el == 2 ? rsr("elr_el2") : rsr("elr_el1"));
+    con_hex("FAR", el == 2 ? rsr("far_el2") : rsr("far_el1"));
     con_hex("X30", regs[29]);
     halt_or_fastboot_wait();
 }
