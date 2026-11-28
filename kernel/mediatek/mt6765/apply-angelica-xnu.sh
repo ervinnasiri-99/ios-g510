@@ -373,5 +373,25 @@ assert old_deq in cptxt, "commpage_asm.s _pfz_trylock_and_dequeue casa not match
 cptxt = cptxt.replace(old_deq, new_deq, 1)
 cpasm.write_text(cptxt, encoding="utf-8")
 
+# 10. osfmk/kern/zalloc.c & osfmk/vm/vm_compressor.c:
+#     Without ARM_LARGE_MEMORY (38-bit 4K KVA = ~46 GB free in kernel_map), macOS's 128 GB
+#     ZONE_MAP_VA_SIZE and 16*max_mem (32 GB) compressor_pool_size underflow `largest_free_size`
+#     in `kmem_add_extra_claims()` (`kmem_range_init: vm_map_locate_space failing for claim kmem_data_range`).
+#     Gate both macOS-sized claims on `defined(ARM_LARGE_MEMORY)` so 38-bit 4K angelica uses iOS's
+#     24 GB ZONE_MAP_VA_SIZE and `max_mem` (2 GB) compressor pool (~27 GB total in ~46 GB KVA).
+zalloc = xnu / "osfmk/kern/zalloc.c"
+ztxt = zalloc.read_text(encoding="utf-8")
+old_zmap = "#if XNU_PLATFORM_MacOSX\n#define ZONE_MAP_MAX            (32ULL << 30)\n#define ZONE_MAP_VA_SIZE        (128ULL << 30)"
+new_zmap = "#if XNU_PLATFORM_MacOSX && defined(ARM_LARGE_MEMORY)\n#define ZONE_MAP_MAX            (32ULL << 30)\n#define ZONE_MAP_VA_SIZE        (128ULL << 30)"
+assert old_zmap in ztxt, "zalloc.c ZONE_MAP_VA_SIZE block not matched"
+zalloc.write_text(ztxt.replace(old_zmap, new_zmap, 1), encoding="utf-8")
+
+vmc = xnu / "osfmk/vm/vm_compressor.c"
+vmctxt = vmc.read_text(encoding="utf-8")
+old_comp = "#if XNU_TARGET_OS_OSX\n\n\tif (vm_compression_limit == 0) {\n\t\tif (max_mem <= (4ULL * 1024ULL * 1024ULL * 1024ULL)) {\n\t\t\tcompressor_pool_size = 16ULL * max_mem;"
+new_comp = "#if XNU_TARGET_OS_OSX && defined(ARM_LARGE_MEMORY)\n\n\tif (vm_compression_limit == 0) {\n\t\tif (max_mem <= (4ULL * 1024ULL * 1024ULL * 1024ULL)) {\n\t\t\tcompressor_pool_size = 16ULL * max_mem;"
+assert old_comp in vmctxt, "vm_compressor.c compressor_pool_size block not matched"
+vmc.write_text(vmctxt.replace(old_comp, new_comp, 1), encoding="utf-8")
+
 print("Successfully applied MT6765G / angelica patches to XNU tree.")
 PY
