@@ -45,7 +45,7 @@ PY
 D22AP_ADT="$OUT_K/d22ap.adt" python3 "$MKADT_WORK" "$OUT_K/angelica.adt" \
   --soc="$REPO_ROOT/device/xiaomi/angelica/soc_mt6765.py" \
   --device="$REPO_ROOT/device/xiaomi/angelica/adt.py" \
-  --canvas=720x1600 --audio --haptics
+  --canvas=720x1600 --ufs --audio --haptics
 rm -f "$MKADT_WORK"
 
 CMDLINE="debug=0xc serial=3 keepsyms=1 -enable_kprintf_spam -noprogress -v vm_compressor=2 wdt=-1 amfi_get_out_of_my_way=1 launchd_unsecure_cache=1 ignition_level=1 -no_slto_panic cpus=8 rd=ufsroot0 mp_ufsroot=userdata mp_ufsrw=0 mp_bootrec=0 mp_mem4g=0 mp_fb_native=1 mp_fb_flip=0 mp_fb_bloff=0 mp_cpufreq=0 mp_gpu=0"

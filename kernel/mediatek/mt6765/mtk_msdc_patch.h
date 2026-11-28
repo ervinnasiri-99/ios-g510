@@ -23,7 +23,9 @@
 #define SDC_RESP0               0x40u
 #define SDC_BLK_NUM             0x50u
 
+#define MSDC_CFG_CKPDN          (1u << 1)
 #define MSDC_CFG_PIO            (1u << 3)
+#define MSDC_CFG_CKSTB          (1u << 7)
 #define MSDC_FIFOCS_CLR         (1u << 31)
 #define MSDC_FIFOCS_RXCNT(v)    ((v) & 0xffu)
 #define MSDC_FIFOCS_TXCNT(v)    (((v) >> 16) & 0xffu)
@@ -72,16 +74,18 @@ msdc_fifo_clear(void)
 static int
 msdc_send_status(uint32_t *resp_out)
 {
-	if (msdc_wait_bits_clear(SDC_STS, SDC_STS_CMDBUSY, 200000u) != 0) {
+	if (msdc_wait_bits_clear(SDC_STS, SDC_STS_CMDBUSY, 50000u) != 0) {
+		printf("MSDC0: CMD13 busy sts=0x%x\n", ufs_rd(SDC_STS));
 		return ETIMEDOUT;
 	}
 	ufs_wr(MSDC_INT, ufs_rd(MSDC_INT));
 	ufs_wr(SDC_ARG, MSDC_EMMC_RCA);
 	ufs_wr(SDC_CMD, 13u | MSDC_CMD_RSPTYP_R1);
-	for (uint32_t i = 0; i < 200000u; i++) {
+	for (uint32_t i = 0; i < 50000u; i++) {
 		uint32_t st = ufs_rd(MSDC_INT);
 		if (st & (MSDC_INT_CMDTMO | MSDC_INT_RSPCRCERR)) {
 			ufs_wr(MSDC_INT, st);
+			printf("MSDC0: CMD13 err int=0x%x sts=0x%x\n", st, ufs_rd(SDC_STS));
 			return EIO;
 		}
 		if (st & MSDC_INT_CMDRDY) {
@@ -93,6 +97,8 @@ msdc_send_status(uint32_t *resp_out)
 		}
 		delay(1);
 	}
+	printf("MSDC0: CMD13 timeout int=0x%x sts=0x%x cfg=0x%x\n",
+	    ufs_rd(MSDC_INT), ufs_rd(SDC_STS), ufs_rd(MSDC_CFG));
 	return ETIMEDOUT;
 }
 
@@ -125,7 +131,14 @@ ufs_take_over_host(void)
 	    cfg, ps, scfg, sts);
 
 	ufs_wr(MSDC_INTEN, 0);
-	ufs_wr(MSDC_CFG, cfg | MSDC_CFG_PIO);
+	/* Ensure eMMC bus clock is un-gated (CKPDN=1) and PIO mode is active, then wait for CKSTB */
+	ufs_wr(MSDC_CFG, cfg | MSDC_CFG_CKPDN | MSDC_CFG_PIO);
+	for (uint32_t i = 0; i < 50000u; i++) {
+		if (ufs_rd(MSDC_CFG) & MSDC_CFG_CKSTB) {
+			break;
+		}
+		delay(1);
+	}
 	ufs_wr(MSDC_INT, ufs_rd(MSDC_INT));
 	if (msdc_fifo_clear() != 0) {
 		printf("MSDC0: FIFO clear timeout\n");
@@ -133,8 +146,8 @@ ufs_take_over_host(void)
 	}
 	uint32_t resp = 0;
 	int err = msdc_send_status(&resp);
-	printf("MSDC0: CMD13 (RCA=1) err=%d resp=0x%08x state=%u\n",
-	    err, resp, (resp >> 9) & 0xfu);
+	printf("MSDC0: CMD13 (RCA=1) err=%d resp=0x%08x state=%u cfg_now=0x%08x\n",
+	    err, resp, (resp >> 9) & 0xfu, ufs_rd(MSDC_CFG));
 	return err;
 }
 
