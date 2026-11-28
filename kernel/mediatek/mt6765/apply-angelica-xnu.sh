@@ -75,7 +75,10 @@ ecc = xnu / "osfmk/arm64/early_console.c"
 cctxt = ecc.read_text(encoding="utf-8")
 cctxt = cctxt.replace("#define EARLY_WIDTH 1080u", "#define EARLY_WIDTH 720u")
 cctxt = cctxt.replace("#define EARLY_SCALE 2u", "#define EARLY_SCALE 1u")
-cctxt = cctxt.replace("stage * 48", "stage * 32").replace("(stage + 1) * 48", "(stage + 1) * 32")
+cctxt = cctxt.replace("stage * 48", "stage * 24").replace("(stage + 1) * 48", "(stage + 1) * 24")
+old_mark_limit = "if (early_disabled || stage > 20) {"
+assert old_mark_limit in cctxt, "early_console.c stage limit not matched"
+cctxt = cctxt.replace(old_mark_limit, "if (early_disabled || stage > 27) {", 1)
 cctxt = cctxt.replace('early_console_string("MT6781 EARLY ");', 'early_console_string("ANGELICA EARLY ");')
 sleh_helper = """
 static void
