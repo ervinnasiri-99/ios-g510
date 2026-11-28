@@ -170,11 +170,12 @@ jobs:
 
           mkdir -p out/kernel
           export KDKROOT="/Library/Developer/KDKs/KDK_13.5_22G74.kdk"
+          echo "Compiling XNU ($KERNEL_VARIANT, $PAGE_GRANULE pages)... full log saved to out/kernel/xnu-build.log"
           (
             cd "$DXB"
             MACOS_VERSION=13.5 KERNEL_CONFIG="$KERNEL_VARIANT" MACHINE_CONFIG=MT6781 ARCH_CONFIG=ARM64 \
-              bash build.sh 2>&1 | tee "$GITHUB_WORKSPACE/out/kernel/xnu-build.log"
-          )
+              bash build.sh > "$GITHUB_WORKSPACE/out/kernel/xnu-build.log" 2>&1
+          ) || { tail -n 80 "$GITHUB_WORKSPACE/out/kernel/xnu-build.log"; exit 1; }
 
           kl=$(echo "$KERNEL_VARIANT" | tr 'A-Z' 'a-z')
           KBIN=$(ls "$DXB"/build/xnu.obj/kernel."$kl".* 2>/dev/null | grep -v -E '\.(dSYM|unstripped)$' | head -n 1)
