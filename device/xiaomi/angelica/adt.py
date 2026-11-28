@@ -4,11 +4,12 @@
 
 # 3 GiB physical DRAM: 0x40000000 .. 0xFFFFFFFF.
 # Verified live from `/proc/iomem` in OrangeFox Recovery on M2006C3MG:
-#   - 0x80000000 .. 0xCFFFFFFF has 8 MediaTek mblock EMI-MPU holes (8f000000, 8fa00000,
-#     9fee0000, be000000, bf000000, bfc00000, bfe00000, bff80000, cfffb000).
-#   - 0xD0000000 .. 0xFB7FFFFF (696 MiB = 0x2B800000) is the largest 100% contiguous,
-#     hole-free, EMI-MPU-clean System RAM window on the device.
-RAM = (0xd0000000, 0x2b800000)
+#   - 0x80000000 .. 0xFB7FFFFF (1,976 MiB) sits above ATF/ramoops/LK-FB and below the
+#     0xFB800000..0xFFFFFFFF reserved tail.
+#   - All 10 internal MediaTek LK mblock EMI-MPU holes inside 0x80000000..0xD0000000
+#     (totaling ~15 MiB) are excluded in `pmap_valid_page()`, leaving ~1,960 MiB of
+#     100% EMI-MPU-clean writable DRAM for XNU & iOS 16.7.16 dyld_shared_cache.
+RAM = (0x80000000, 0xfb800000 - 0x80000000)
 
 # LK video-mode panel (`ft8006s_vdo_hdp_boe_helitai_drv`): 720x1600 @ 60.15 Hz, 736px padded pitch = 2944 B.
 FB = dict(base=0x7ec50000, width=720, height=1600, stride=2944)

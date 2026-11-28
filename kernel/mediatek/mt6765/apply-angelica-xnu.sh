@@ -449,7 +449,41 @@ pmaptxt = pmapc.read_text(encoding="utf-8")
 old_pfz = "\t\tint text_leaf_index = random() % num_ptes;"
 new_pfz = "\t\tint text_leaf_index = (random() % num_ptes) & ~(int)(PAGE_RATIO - 1);"
 assert old_pfz in pmaptxt, "pmap.c commpage text_leaf_index pattern not matched"
-pmapc.write_text(pmaptxt.replace(old_pfz, new_pfz, 1), encoding="utf-8")
+pmaptxt = pmaptxt.replace(old_pfz, new_pfz, 1)
+
+old_vp = """boolean_t
+pmap_valid_page(
+\tppnum_t pn)
+{
+\treturn pa_valid(ptoa(pn));
+}"""
+new_vp = """boolean_t
+pmap_valid_page(
+\tppnum_t pn)
+{
+\tpmap_paddr_t pa = ptoa(pn);
+\tif (!pa_valid(pa)) {
+\t\treturn FALSE;
+\t}
+#if defined(MT6765_ANGELICA)
+\t/* Exclude all 10 MediaTek LK mblock EMI-MPU-locked holes verified from /proc/iomem */
+\tif ((pa >= 0x8f000000ULL && pa < 0x8f300000ULL) ||
+\t    (pa >= 0x8fa00000ULL && pa < 0x90000000ULL) ||
+\t    (pa >= 0x9fee0000ULL && pa < 0x9fff0000ULL) ||
+\t    (pa >= 0x9fffc000ULL && pa < 0xa0000000ULL) ||
+\t    (pa >= 0xbe000000ULL && pa < 0xbe400000ULL) ||
+\t    (pa >= 0xbf000000ULL && pa < 0xbf300000ULL) ||
+\t    (pa >= 0xbfc00000ULL && pa < 0xbfc20000ULL) ||
+\t    (pa >= 0xbfe00000ULL && pa < 0xbfe40000ULL) ||
+\t    (pa >= 0xbff80000ULL && pa < 0xc0000000ULL) ||
+\t    (pa >= 0xcfff8000ULL && pa < 0xd0000000ULL)) {
+\t\treturn FALSE;
+\t}
+#endif
+\treturn TRUE;
+}"""
+assert old_vp in pmaptxt, "pmap.c pmap_valid_page pattern not matched"
+pmapc.write_text(pmaptxt.replace(old_vp, new_vp, 1), encoding="utf-8")
 
 # 12. bsd/dev/mtk_ufs.c:
 #     Plug in MediaTek MT6765G MSDC0 eMMC 5.1 polled-PIO transport (`mtk_msdc_patch.h`) under
