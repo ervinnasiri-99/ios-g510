@@ -75,10 +75,10 @@ ecc = xnu / "osfmk/arm64/early_console.c"
 cctxt = ecc.read_text(encoding="utf-8")
 cctxt = cctxt.replace("#define EARLY_WIDTH 1080u", "#define EARLY_WIDTH 720u")
 cctxt = cctxt.replace("#define EARLY_SCALE 2u", "#define EARLY_SCALE 1u")
-cctxt = cctxt.replace("stage * 48", "stage * 24").replace("(stage + 1) * 48", "(stage + 1) * 24")
+cctxt = cctxt.replace("stage * 48", "stage * 19").replace("(stage + 1) * 48", "(stage + 1) * 19")
 old_mark_limit = "if (early_disabled || stage > 20) {"
 assert old_mark_limit in cctxt, "early_console.c stage limit not matched"
-cctxt = cctxt.replace(old_mark_limit, "if (early_disabled || stage > 27) {", 1)
+cctxt = cctxt.replace(old_mark_limit, "if (early_disabled || stage > 36) {", 1)
 cctxt = cctxt.replace('early_console_string("MT6781 EARLY ");', 'early_console_string("ANGELICA EARLY ");')
 sleh_helper = """
 static void
@@ -397,6 +397,9 @@ avm.write_text(avmtxt, encoding="utf-8")
 
 mrout = xnu / "osfmk/arm64/machine_routines.c"
 mrtxt = mrout.read_text(encoding="utf-8")
+old_mr_include = "#include <arm64/machine_machdep.h>"
+assert old_mr_include in mrtxt, "machine_routines.c include anchor not matched"
+mrtxt = mrtxt.replace(old_mr_include, "#include <arm64/early_console.h>\n" + old_mr_include, 1)
 old_mfree = "\t\t\tpaddr_cur = ptoa(ppn);\n\n\n\t\t\tvm_page_create(ppn, (ppn + 1));"
 new_mfree = """\t\t\tpaddr_cur = ptoa(ppn);
 #if defined(MT6765_ANGELICA)
@@ -406,7 +409,26 @@ new_mfree = """\t\t\tpaddr_cur = ptoa(ppn);
 #endif
 \t\t\tvm_page_create(ppn, (ppn + 1));"""
 assert old_mfree in mrtxt, "ml_static_mfree vm_page_create pattern not matched in machine_routines.c"
-mrout.write_text(mrtxt.replace(old_mfree, new_mfree, 1), encoding="utf-8")
+mrtxt = mrtxt.replace(old_mfree, new_mfree, 1)
+old_machine_startup = """\tmachine_conf();
+
+
+\t/*
+\t * Kick off the kernel bootstrap.
+\t */
+\tkernel_bootstrap();"""
+new_machine_startup = """\tearly_console_mark(28, "machine_conf starting");
+\tmachine_conf();
+\tearly_console_mark(29, "machine_conf complete");
+
+\t/*
+\t * Kick off the kernel bootstrap.
+\t */
+\tearly_console_mark(30, "entering kernel_bootstrap");
+\tkernel_bootstrap();"""
+assert old_machine_startup in mrtxt, "machine_startup initialization block not matched"
+mrtxt = mrtxt.replace(old_machine_startup, new_machine_startup, 1)
+mrout.write_text(mrtxt, encoding="utf-8")
 
 sleh = xnu / "osfmk/arm64/sleh.c"
 slehtxt = sleh.read_text(encoding="utf-8")
@@ -466,7 +488,7 @@ assert old_sp1 in slehtxt, "sleh_synchronous_sp1 pattern not matched"
 slehtxt = slehtxt.replace(old_sp1, new_sp1, 1)
 sleh.write_text(slehtxt, encoding="utf-8")
 
-# 8. osfmk/arm/arm_init.c:
+# Startup checkpoints in osfmk/arm/arm_init.c:
 #    Keep the early framebuffer console available through the post-kprintf bootstrap and mark
 #    the boundary between major initialization calls so a reset can be localized on-device.
 arm_init = xnu / "osfmk/arm/arm_init.c"
@@ -486,11 +508,38 @@ for old, new in [
     ("\tcpu_machine_idle_init(TRUE);", '\tcpu_machine_idle_init(TRUE);\n\tearly_console_mark(24, "machine idle initialized");'),
     ("\tPE_init_platform(TRUE, &BootCpuData);", '\tPE_init_platform(TRUE, &BootCpuData);\n\tearly_console_mark(25, "late platform init complete");'),
     ("\tcpu_timebase_init(TRUE);", '\tcpu_timebase_init(TRUE);\n\tearly_console_mark(26, "CPU timebase initialized");'),
-    ("\tmachine_startup(args);", '\tearly_console_mark(27, "entering machine_startup");\n\tif (serial_exists) {\n\t\tearly_console_disable();\n\t}\n\tmachine_startup(args);'),
+    ("\tmachine_startup(args);", '\tearly_console_mark(27, "entering machine_startup");\n\tmachine_startup(args);'),
 ]:
     assert old in armtxt, "arm_init.c checkpoint target not matched: " + old.strip()
     armtxt = armtxt.replace(old, new, 1)
 arm_init.write_text(armtxt, encoding="utf-8")
+
+# Bootstrap checkpoints in osfmk/kern/startup.c:
+#    Keep the framebuffer trace through machine startup and the first kernel-bootstrap phases.
+startup = xnu / "osfmk/kern/startup.c"
+starttxt = startup.read_text(encoding="utf-8")
+starttxt = starttxt.replace(
+    "#include <kern/startup.h>",
+    "#include <kern/startup.h>\n#include <arm64/early_console.h>",
+    1,
+)
+for old, new in [
+    ('\tkern_return_t   result;\n\tthread_t        thread;\n\tchar            namep[16];',
+     '\tkern_return_t   result;\n\tthread_t        thread;\n\tchar            namep[16];\n\tearly_console_mark(31, "kernel_bootstrap entered");'),
+    ('\tvm_mem_bootstrap();',
+     '\tvm_mem_bootstrap();\n\tearly_console_mark(32, "vm_mem_bootstrap complete");'),
+    ('\tkernel_startup_initialize_upto(STARTUP_SUB_OSLOG);',
+     '\tkernel_startup_initialize_upto(STARTUP_SUB_OSLOG);\n\tearly_console_mark(33, "OSLOG startup complete");'),
+    ('\tkernel_startup_initialize_upto(STARTUP_SUB_MACH_IPC);',
+     '\tkernel_startup_initialize_upto(STARTUP_SUB_MACH_IPC);\n\tearly_console_mark(34, "MACH_IPC startup complete");'),
+    ('\texception_init();',
+     '\texception_init();\n\tearly_console_mark(35, "exception init complete");'),
+    ('\tkernel_bootstrap_log("load_context - done");\n\tload_context(thread);',
+     '\tkernel_bootstrap_log("load_context - done");\n\tearly_console_mark(36, "entering load_context");\n\tearly_console_disable();\n\tload_context(thread);'),
+]:
+    assert old in starttxt, "startup.c checkpoint target not matched: " + old.strip()
+    starttxt = starttxt.replace(old, new, 1)
+startup.write_text(starttxt, encoding="utf-8")
 
 # 9. osfmk/arm/commpage/commpage_asm.s:
 #    Replace the two ARMv8.1 LSE `casa` trylock instructions in `_pfz_trylock_and_enqueue` and
