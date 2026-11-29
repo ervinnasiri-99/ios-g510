@@ -18,6 +18,7 @@ uint64_t angelica_lse_count = 0;
 uint64_t angelica_last_uabort_pc = 0;
 uint64_t angelica_last_uabort_far = 0;
 uint64_t angelica_last_uabort_lr = 0;
+uint64_t angelica_last_uabort_task = 0;
 uint32_t angelica_last_uabort_esr = 0;
 uint32_t angelica_last_uabort_insn = 0;
 uint32_t angelica_last_postsig_pid = 0;

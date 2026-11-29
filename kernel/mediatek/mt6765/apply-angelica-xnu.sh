@@ -455,6 +455,7 @@ new_uabort = """\tcodes[1] = fault_addr;
 \tangelica_last_uabort_pc = get_saved_state_pc(state);
 \tangelica_last_uabort_far = (uint64_t)fault_addr;
 \tangelica_last_uabort_lr = is_saved_state64(state) ? saved_state64(state)->lr : 0;
+\tangelica_last_uabort_task = (uint64_t)current_thread()->task;
 \tangelica_last_uabort_esr = esr;
 \tangelica_last_uabort_insn = 0;
 \t(void)copyin((user_addr_t)angelica_last_uabort_pc, &angelica_last_uabort_insn, sizeof(angelica_last_uabort_insn));
@@ -909,7 +910,7 @@ old_ke = """\tchar prefix_str_buf[128];
 \tif (p == initproc) {"""
 new_ke = """\tchar prefix_str_buf[256];
 #if defined(MT6765_ANGELICA)
-\textern uint64_t angelica_lse_count, angelica_last_uabort_pc, angelica_last_uabort_far, angelica_last_uabort_lr;
+\textern uint64_t angelica_lse_count, angelica_last_uabort_pc, angelica_last_uabort_far, angelica_last_uabort_lr, angelica_last_uabort_task;
 \textern uint32_t angelica_last_uabort_esr, angelica_last_uabort_insn;
 \textern uint32_t angelica_last_postsig_pid, angelica_last_postsig_signum;
 #endif
@@ -919,9 +920,9 @@ assert old_ke in ketxt, "kern_exit.c prefix_str_buf not matched"
 ketxt = ketxt.replace(old_ke, new_ke, 1)
 old_ke_fmt = '\t\tsnprintf(prefix_str_buf, sizeof(prefix_str_buf), "%s[%d] exited", p->p_name, proc_getpid(p));'
 new_ke_fmt = """#if defined(MT6765_ANGELICA)
-\t\tsnprintf(prefix_str_buf, sizeof(prefix_str_buf), "%s[%d] exited (pc=0x%llx far=0x%llx esr=0x%x lr=0x%llx insn=0x%08x lse=%llu postsig=%u/%u)",
+\t\tsnprintf(prefix_str_buf, sizeof(prefix_str_buf), "%s[%d] exited (pc=0x%llx far=0x%llx esr=0x%x lr=0x%llx insn=0x%08x lse=%llu uabort_task=0x%llx postsig=%u/%u)",
 \t\t    p->p_name, proc_getpid(p), angelica_last_uabort_pc, angelica_last_uabort_far,
-\t\t    angelica_last_uabort_esr, angelica_last_uabort_lr, angelica_last_uabort_insn, angelica_lse_count,
+\t\t    angelica_last_uabort_esr, angelica_last_uabort_lr, angelica_last_uabort_insn, angelica_lse_count, angelica_last_uabort_task,
 \t\t    angelica_last_postsig_pid, angelica_last_postsig_signum);
 #else
 \t\tsnprintf(prefix_str_buf, sizeof(prefix_str_buf), "%s[%d] exited", p->p_name, proc_getpid(p));
@@ -941,8 +942,9 @@ new_dispatch = """\tcatcher = SIGACTION(p, signum);
 \t\textern uint32_t angelica_last_postsig_pid, angelica_last_postsig_signum;
 \t\tangelica_last_postsig_pid = (uint32_t)proc_getpid(p);
 \t\tangelica_last_postsig_signum = (uint32_t)signum;
-\t\tprintf("ANGELICA POSTSIG pid=%d name=%s sig=%d catcher=0x%llx code=%d pc=0x%llx far=0x%llx esr=0x%x lr=0x%llx insn=0x%08x lse=%llu\\n",
+\t\tprintf("ANGELICA POSTSIG pid=%d name=%s sig=%d catcher=0x%llx code=%d task=0x%llx uabort_task=0x%llx pc=0x%llx far=0x%llx esr=0x%x lr=0x%llx insn=0x%08x lse=%llu\\n",
 \t\t    proc_getpid(p), p->p_name, signum, (unsigned long long)catcher, (int)ut->uu_code,
+\t\t    (unsigned long long)p->task, (unsigned long long)angelica_last_uabort_task,
 \t\t    (unsigned long long)angelica_last_uabort_pc, (unsigned long long)angelica_last_uabort_far,
 \t\t    angelica_last_uabort_esr, (unsigned long long)angelica_last_uabort_lr,
 \t\t    angelica_last_uabort_insn, (unsigned long long)angelica_lse_count);
@@ -953,12 +955,13 @@ assert old_dispatch in ksigtxt, "kern_sig.c signal dispatch not matched"
 ksigtxt = ksigtxt.replace(old_dispatch, new_dispatch, 1)
 old_sig = "\t\texit_with_reason(p, W_EXITCODE(0, signum), (int *)NULL, TRUE, TRUE, 0, ut_exit_reason);"
 new_sig = """#if defined(MT6765_ANGELICA)
-\t\textern uint64_t angelica_lse_count, angelica_last_uabort_pc, angelica_last_uabort_far, angelica_last_uabort_lr;
+\t\textern uint64_t angelica_lse_count, angelica_last_uabort_pc, angelica_last_uabort_far, angelica_last_uabort_lr, angelica_last_uabort_task;
 \t\textern uint32_t angelica_last_uabort_esr, angelica_last_uabort_insn;
-\t\tprintf("ANGELICA SIGEXIT pid=%d name=%s sig=%d code=%d reason=%u/%llu pc=0x%llx far=0x%llx esr=0x%x lr=0x%llx insn=0x%08x lse=%llu\\n",
+\t\tprintf("ANGELICA SIGEXIT pid=%d name=%s sig=%d code=%d reason=%u/%llu task=0x%llx uabort_task=0x%llx pc=0x%llx far=0x%llx esr=0x%x lr=0x%llx insn=0x%08x lse=%llu\\n",
 \t\t    proc_getpid(p), p->p_name, signum, (int)ut->uu_code,
 \t\t    ut_exit_reason != OS_REASON_NULL ? ut_exit_reason->osr_namespace : 0,
 \t\t    (unsigned long long)(ut_exit_reason != OS_REASON_NULL ? ut_exit_reason->osr_code : 0),
+\t\t    (unsigned long long)p->task, (unsigned long long)angelica_last_uabort_task,
 \t\t    (unsigned long long)angelica_last_uabort_pc, (unsigned long long)angelica_last_uabort_far,
 \t\t    angelica_last_uabort_esr, (unsigned long long)angelica_last_uabort_lr,
 \t\t    angelica_last_uabort_insn, (unsigned long long)angelica_lse_count);
