@@ -937,7 +937,7 @@ old_dispatch = "\tcatcher = SIGACTION(p, signum);\n\tif (catcher == SIG_DFL) {"
 new_dispatch = """\tcatcher = SIGACTION(p, signum);
 #if defined(MT6765_ANGELICA)
 \tif (proc_getpid(p) <= 32) {
-\t\textern uint64_t angelica_lse_count, angelica_last_uabort_pc, angelica_last_uabort_far, angelica_last_uabort_lr;
+\t\textern uint64_t angelica_lse_count, angelica_last_uabort_pc, angelica_last_uabort_far, angelica_last_uabort_lr, angelica_last_uabort_task;
 \t\textern uint32_t angelica_last_uabort_esr, angelica_last_uabort_insn;
 \t\textern uint32_t angelica_last_postsig_pid, angelica_last_postsig_signum;
 \t\tangelica_last_postsig_pid = (uint32_t)proc_getpid(p);
