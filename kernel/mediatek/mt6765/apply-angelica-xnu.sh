@@ -930,6 +930,22 @@ kexit.write_text(ketxt.replace(old_ke_fmt, new_ke_fmt, 1), encoding="utf-8")
 # 16. bsd/kern/kern_sig.c: report the process, signal, and latest user abort before fatal-signal exit
 ksig = xnu / "bsd/kern/kern_sig.c"
 ksigtxt = ksig.read_text(encoding="utf-8")
+old_dispatch = "\tcatcher = SIGACTION(p, signum);\n\tif (catcher == SIG_DFL) {"
+new_dispatch = """\tcatcher = SIGACTION(p, signum);
+#if defined(MT6765_ANGELICA)
+\tif (proc_getpid(p) <= 32) {
+\t\textern uint64_t angelica_lse_count, angelica_last_uabort_pc, angelica_last_uabort_far, angelica_last_uabort_lr;
+\t\textern uint32_t angelica_last_uabort_esr, angelica_last_uabort_insn;
+\t\tprintf("ANGELICA POSTSIG pid=%d name=%s sig=%d catcher=0x%llx code=%d pc=0x%llx far=0x%llx esr=0x%x lr=0x%llx insn=0x%08x lse=%llu\\n",
+\t\t    proc_getpid(p), p->p_name, signum, (unsigned long long)catcher, (int)ut->uu_code,
+\t\t    (unsigned long long)angelica_last_uabort_pc, (unsigned long long)angelica_last_uabort_far,
+\t\t    angelica_last_uabort_esr, (unsigned long long)angelica_last_uabort_lr,
+\t\t    angelica_last_uabort_insn, (unsigned long long)angelica_lse_count);
+\t}
+#endif
+\tif (catcher == SIG_DFL) {"""
+assert old_dispatch in ksigtxt, "kern_sig.c signal dispatch not matched"
+ksigtxt = ksigtxt.replace(old_dispatch, new_dispatch, 1)
 old_sig = "\t\texit_with_reason(p, W_EXITCODE(0, signum), (int *)NULL, TRUE, TRUE, 0, ut_exit_reason);"
 new_sig = """#if defined(MT6765_ANGELICA)
 \t\textern uint64_t angelica_lse_count, angelica_last_uabort_pc, angelica_last_uabort_far, angelica_last_uabort_lr;
