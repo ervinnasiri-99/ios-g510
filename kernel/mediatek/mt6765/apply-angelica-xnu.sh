@@ -75,10 +75,10 @@ ecc = xnu / "osfmk/arm64/early_console.c"
 cctxt = ecc.read_text(encoding="utf-8")
 cctxt = cctxt.replace("#define EARLY_WIDTH 1080u", "#define EARLY_WIDTH 720u")
 cctxt = cctxt.replace("#define EARLY_SCALE 2u", "#define EARLY_SCALE 1u")
-cctxt = cctxt.replace("stage * 48", "stage * 16").replace("(stage + 1) * 48", "(stage + 1) * 16")
+cctxt = cctxt.replace("stage * 48", "stage * 12").replace("(stage + 1) * 48", "(stage + 1) * 12")
 old_mark_limit = "if (early_disabled || stage > 20) {"
 assert old_mark_limit in cctxt, "early_console.c stage limit not matched"
-cctxt = cctxt.replace(old_mark_limit, "if (early_disabled || stage > 42) {", 1)
+cctxt = cctxt.replace(old_mark_limit, "if (early_disabled || stage > 58) {", 1)
 cctxt = cctxt.replace('early_console_string("MT6781 EARLY ");', 'early_console_string("ANGELICA EARLY ");')
 sleh_helper = """
 static void
@@ -547,7 +547,33 @@ for old, new in [
     ('\tkernel_startup_initialize_upto(STARTUP_SUB_THREAD_CALL);',
      '\tkernel_startup_initialize_upto(STARTUP_SUB_THREAD_CALL);\n\tearly_console_mark(41, "thread-call startup complete");'),
     ('\tthread_bind(processor);',
-     '\tthread_bind(processor);\n\tearly_console_mark(42, "bootstrap thread bound");\n\tearly_console_disable();'),
+     '\tthread_bind(processor);\n\tearly_console_mark(42, "bootstrap thread bound");'),
+    ('\tmapping_adjust();',
+     '\tearly_console_mark(43, "mapping adjustment starting");\n\tmapping_adjust();\n\tearly_console_mark(44, "mapping adjustment complete");'),
+    ('\tclock_service_create();',
+     '\tearly_console_mark(45, "clock service starting");\n\tclock_service_create();\n\tearly_console_mark(46, "clock service created");'),
+    ('\tdevice_service_create();',
+     '\tearly_console_mark(47, "device service starting");\n\tdevice_service_create();'),
+    ('\tphys_carveout_init();',
+     '\tphys_carveout_init();\n\tearly_console_mark(48, "physical carveouts initialized");'),
+    ('\tkernel_startup_initialize_upto(STARTUP_SUB_SYSCTL);',
+     '\tkernel_startup_initialize_upto(STARTUP_SUB_SYSCTL);\n\tearly_console_mark(49, "SYSCTL startup complete");'),
+    ('\tPE_init_iokit();',
+     '\tPE_init_iokit();\n\tearly_console_mark(50, "IOKit initialized");'),
+    ('\tkernel_startup_initialize_upto(STARTUP_SUB_EARLY_BOOT);',
+     '\tkernel_startup_initialize_upto(STARTUP_SUB_EARLY_BOOT);\n\tearly_console_mark(51, "early-boot startup complete");'),
+    ('\t(void) spllo();         /* Allow interruptions */',
+     '\t(void) spllo();         /* Allow interruptions */\n\tearly_console_mark(52, "interrupts enabled");'),
+    ('\tinitialize_screen(NULL, kPEAcquireScreen);',
+     '\tinitialize_screen(NULL, kPEAcquireScreen);\n\tearly_console_mark(53, "startup screen initialized");'),
+    ('\tvm_commpage_text_init();',
+     '\tvm_commpage_text_init();\n\tearly_console_mark(54, "commpage text initialized");'),
+    ('\tkernel_startup_initialize_upto(STARTUP_SUB_LOCKDOWN);',
+     '\tkernel_startup_initialize_upto(STARTUP_SUB_LOCKDOWN);\n\tearly_console_mark(55, "lockdown startup complete");'),
+    ('\tmachine_lockdown();',
+     '\tmachine_lockdown();\n\tearly_console_mark(56, "machine lockdown complete");'),
+    ('\tbsd_init();',
+     '\tearly_console_mark(57, "BSD init starting");\n\tbsd_init();\n\tearly_console_mark(58, "BSD init complete");\n\tearly_console_disable();'),
 ]:
     assert old in starttxt, "startup.c checkpoint target not matched: " + old.strip()
     starttxt = starttxt.replace(old, new, 1)
