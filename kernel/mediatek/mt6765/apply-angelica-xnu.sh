@@ -455,7 +455,7 @@ new_uabort = """\tcodes[1] = fault_addr;
 \tangelica_last_uabort_pc = get_saved_state_pc(state);
 \tangelica_last_uabort_far = (uint64_t)fault_addr;
 \tangelica_last_uabort_lr = is_saved_state64(state) ? saved_state64(state)->lr : 0;
-\tangelica_last_uabort_task = (uint64_t)current_thread()->task;
+\tangelica_last_uabort_task = (uint64_t)get_threadtask(current_thread());
 \tangelica_last_uabort_esr = esr;
 \tangelica_last_uabort_insn = 0;
 \t(void)copyin((user_addr_t)angelica_last_uabort_pc, &angelica_last_uabort_insn, sizeof(angelica_last_uabort_insn));
@@ -944,7 +944,7 @@ new_dispatch = """\tcatcher = SIGACTION(p, signum);
 \t\tangelica_last_postsig_signum = (uint32_t)signum;
 \t\tprintf("ANGELICA POSTSIG pid=%d name=%s sig=%d catcher=0x%llx code=%d task=0x%llx uabort_task=0x%llx pc=0x%llx far=0x%llx esr=0x%x lr=0x%llx insn=0x%08x lse=%llu\\n",
 \t\t    proc_getpid(p), p->p_name, signum, (unsigned long long)catcher, (int)ut->uu_code,
-\t\t    (unsigned long long)p->task, (unsigned long long)angelica_last_uabort_task,
+\t\t    (unsigned long long)proc_task(p), (unsigned long long)angelica_last_uabort_task,
 \t\t    (unsigned long long)angelica_last_uabort_pc, (unsigned long long)angelica_last_uabort_far,
 \t\t    angelica_last_uabort_esr, (unsigned long long)angelica_last_uabort_lr,
 \t\t    angelica_last_uabort_insn, (unsigned long long)angelica_lse_count);
@@ -961,7 +961,7 @@ new_sig = """#if defined(MT6765_ANGELICA)
 \t\t    proc_getpid(p), p->p_name, signum, (int)ut->uu_code,
 \t\t    ut_exit_reason != OS_REASON_NULL ? ut_exit_reason->osr_namespace : 0,
 \t\t    (unsigned long long)(ut_exit_reason != OS_REASON_NULL ? ut_exit_reason->osr_code : 0),
-\t\t    (unsigned long long)p->task, (unsigned long long)angelica_last_uabort_task,
+\t\t    (unsigned long long)proc_task(p), (unsigned long long)angelica_last_uabort_task,
 \t\t    (unsigned long long)angelica_last_uabort_pc, (unsigned long long)angelica_last_uabort_far,
 \t\t    angelica_last_uabort_esr, (unsigned long long)angelica_last_uabort_lr,
 \t\t    angelica_last_uabort_insn, (unsigned long long)angelica_lse_count);
