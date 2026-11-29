@@ -911,6 +911,7 @@ new_ke = """\tchar prefix_str_buf[256];
 #if defined(MT6765_ANGELICA)
 \textern uint64_t angelica_lse_count, angelica_last_uabort_pc, angelica_last_uabort_far, angelica_last_uabort_lr;
 \textern uint32_t angelica_last_uabort_esr, angelica_last_uabort_insn;
+\textern uint32_t angelica_last_postsig_pid, angelica_last_postsig_signum;
 #endif
 
 \tif (p == initproc) {"""
@@ -918,9 +919,10 @@ assert old_ke in ketxt, "kern_exit.c prefix_str_buf not matched"
 ketxt = ketxt.replace(old_ke, new_ke, 1)
 old_ke_fmt = '\t\tsnprintf(prefix_str_buf, sizeof(prefix_str_buf), "%s[%d] exited", p->p_name, proc_getpid(p));'
 new_ke_fmt = """#if defined(MT6765_ANGELICA)
-\t\tsnprintf(prefix_str_buf, sizeof(prefix_str_buf), "%s[%d] exited (pc=0x%llx far=0x%llx esr=0x%x lr=0x%llx insn=0x%08x lse=%llu)",
+\t\tsnprintf(prefix_str_buf, sizeof(prefix_str_buf), "%s[%d] exited (pc=0x%llx far=0x%llx esr=0x%x lr=0x%llx insn=0x%08x lse=%llu postsig=%u/%u)",
 \t\t    p->p_name, proc_getpid(p), angelica_last_uabort_pc, angelica_last_uabort_far,
-\t\t    angelica_last_uabort_esr, angelica_last_uabort_lr, angelica_last_uabort_insn, angelica_lse_count);
+\t\t    angelica_last_uabort_esr, angelica_last_uabort_lr, angelica_last_uabort_insn, angelica_lse_count,
+\t\t    angelica_last_postsig_pid, angelica_last_postsig_signum);
 #else
 \t\tsnprintf(prefix_str_buf, sizeof(prefix_str_buf), "%s[%d] exited", p->p_name, proc_getpid(p));
 #endif"""
@@ -936,6 +938,9 @@ new_dispatch = """\tcatcher = SIGACTION(p, signum);
 \tif (proc_getpid(p) <= 32) {
 \t\textern uint64_t angelica_lse_count, angelica_last_uabort_pc, angelica_last_uabort_far, angelica_last_uabort_lr;
 \t\textern uint32_t angelica_last_uabort_esr, angelica_last_uabort_insn;
+\t\textern uint32_t angelica_last_postsig_pid, angelica_last_postsig_signum;
+\t\tangelica_last_postsig_pid = (uint32_t)proc_getpid(p);
+\t\tangelica_last_postsig_signum = (uint32_t)signum;
 \t\tprintf("ANGELICA POSTSIG pid=%d name=%s sig=%d catcher=0x%llx code=%d pc=0x%llx far=0x%llx esr=0x%x lr=0x%llx insn=0x%08x lse=%llu\\n",
 \t\t    proc_getpid(p), p->p_name, signum, (unsigned long long)catcher, (int)ut->uu_code,
 \t\t    (unsigned long long)angelica_last_uabort_pc, (unsigned long long)angelica_last_uabort_far,
