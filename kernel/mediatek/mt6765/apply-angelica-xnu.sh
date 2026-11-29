@@ -75,10 +75,10 @@ ecc = xnu / "osfmk/arm64/early_console.c"
 cctxt = ecc.read_text(encoding="utf-8")
 cctxt = cctxt.replace("#define EARLY_WIDTH 1080u", "#define EARLY_WIDTH 720u")
 cctxt = cctxt.replace("#define EARLY_SCALE 2u", "#define EARLY_SCALE 1u")
-cctxt = cctxt.replace("stage * 48", "stage * 12").replace("(stage + 1) * 48", "(stage + 1) * 12")
+cctxt = cctxt.replace("stage * 48", "stage * 9").replace("(stage + 1) * 48", "(stage + 1) * 9")
 old_mark_limit = "if (early_disabled || stage > 20) {"
 assert old_mark_limit in cctxt, "early_console.c stage limit not matched"
-cctxt = cctxt.replace(old_mark_limit, "if (early_disabled || stage > 58) {", 1)
+cctxt = cctxt.replace(old_mark_limit, "if (early_disabled || stage > 74) {", 1)
 cctxt = cctxt.replace('early_console_string("MT6781 EARLY ");', 'early_console_string("ANGELICA EARLY ");')
 sleh_helper = """
 static void
@@ -573,11 +573,51 @@ for old, new in [
     ('\tmachine_lockdown();',
      '\tmachine_lockdown();\n\tearly_console_mark(56, "machine lockdown complete");'),
     ('\tbsd_init();',
-     '\tearly_console_mark(57, "BSD init starting");\n\tbsd_init();\n\tearly_console_mark(58, "BSD init complete");\n\tearly_console_disable();'),
+     '\tearly_console_mark(57, "BSD init starting");\n\tbsd_init();\n\tearly_console_mark(74, "BSD init complete");\n\tearly_console_disable();'),
 ]:
     assert old in starttxt, "startup.c checkpoint target not matched: " + old.strip()
     starttxt = starttxt.replace(old, new, 1)
 startup.write_text(starttxt, encoding="utf-8")
+
+# BSD startup checkpoints:
+bsdinit = xnu / "bsd/kern/bsd_init.c"
+bsdtxt = bsdinit.read_text(encoding="utf-8")
+old_bsd_include = "#include <machine/exec.h>"
+assert old_bsd_include in bsdtxt, "bsd_init.c include anchor not matched"
+bsdtxt = bsdtxt.replace(old_bsd_include, old_bsd_include + "\n#include <arm64/early_console.h>", 1)
+for old, new in [
+    ("\tthrottle_init();",
+     '\tearly_console_mark(58, "bsd_init entered");\n\tthrottle_init();\n\tearly_console_mark(59, "throttle initialized");'),
+    ("\tkauth_init();",
+     '\tkauth_init();\n\tearly_console_mark(60, "kauth initialized");'),
+    ("\tfdt_init(kernproc);",
+     '\tfdt_init(kernproc);\n\tearly_console_mark(61, "kernel fd table initialized");'),
+    ("\tproc_update_creds_onproc(kernproc);",
+     '\tproc_update_creds_onproc(kernproc);\n\tearly_console_mark(62, "kernel credentials initialized");'),
+    ("\tbsd_bufferinit();",
+     '\tbsd_bufferinit();\n\tearly_console_mark(63, "BSD buffers initialized");'),
+    ("\tIOKitInitializeTime();",
+     '\tIOKitInitializeTime();\n\tearly_console_mark(64, "IOKit time initialized");'),
+    ("\tvfsinit();",
+     '\tvfsinit();\n\tearly_console_mark(65, "VFS initialized");'),
+    ("\tknote_init();",
+     '\tknote_init();\n\tearly_console_mark(66, "knote initialized");'),
+    ("\taio_init();",
+     '\taio_init();\n\tearly_console_mark(67, "async I/O initialized");'),
+    ("\tsysctl_mib_init();",
+     '\tsysctl_mib_init();\n\tearly_console_mark(68, "sysctl MIB initialized");'),
+    ("\tbsd_autoconf();",
+     '\tbsd_autoconf();\n\tearly_console_mark(69, "BSD autoconf complete");'),
+    ("\tinittodr(0);",
+     '\tinittodr(0);\n\tearly_console_mark(70, "system time initialized");'),
+    ("\t\tif (0 == (err = vfs_mountroot())) {\n\t\t\tbreak;\n\t\t}",
+     '\t\tif (0 == (err = vfs_mountroot())) {\n\t\t\tearly_console_mark(71, "root filesystem mounted");\n\t\t\tbreak;\n\t\t}'),
+    ("\tbsd_utaskbootstrap();",
+     '\tearly_console_mark(72, "BSD user bootstrap starting");\n\tbsd_utaskbootstrap();\n\tearly_console_mark(73, "BSD user bootstrap returned");'),
+]:
+    assert old in bsdtxt, "bsd_init.c checkpoint target not matched: " + old.strip()
+    bsdtxt = bsdtxt.replace(old, new, 1)
+bsdinit.write_text(bsdtxt, encoding="utf-8")
 
 # 9. osfmk/arm/commpage/commpage_asm.s:
 #    Replace the two ARMv8.1 LSE `casa` trylock instructions in `_pfz_trylock_and_enqueue` and
