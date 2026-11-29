@@ -75,10 +75,10 @@ ecc = xnu / "osfmk/arm64/early_console.c"
 cctxt = ecc.read_text(encoding="utf-8")
 cctxt = cctxt.replace("#define EARLY_WIDTH 1080u", "#define EARLY_WIDTH 720u")
 cctxt = cctxt.replace("#define EARLY_SCALE 2u", "#define EARLY_SCALE 1u")
-cctxt = cctxt.replace("stage * 48", "stage * 19").replace("(stage + 1) * 48", "(stage + 1) * 19")
+cctxt = cctxt.replace("stage * 48", "stage * 16").replace("(stage + 1) * 48", "(stage + 1) * 16")
 old_mark_limit = "if (early_disabled || stage > 20) {"
 assert old_mark_limit in cctxt, "early_console.c stage limit not matched"
-cctxt = cctxt.replace(old_mark_limit, "if (early_disabled || stage > 36) {", 1)
+cctxt = cctxt.replace(old_mark_limit, "if (early_disabled || stage > 42) {", 1)
 cctxt = cctxt.replace('early_console_string("MT6781 EARLY ");', 'early_console_string("ANGELICA EARLY ");')
 sleh_helper = """
 static void
@@ -535,7 +535,19 @@ for old, new in [
     ('\texception_init();',
      '\texception_init();\n\tearly_console_mark(35, "exception init complete");'),
     ('\tkernel_bootstrap_log("load_context - done");\n\tload_context(thread);',
-     '\tkernel_bootstrap_log("load_context - done");\n\tearly_console_mark(36, "entering load_context");\n\tearly_console_disable();\n\tload_context(thread);'),
+     '\tkernel_bootstrap_log("load_context - done");\n\tearly_console_mark(36, "entering load_context");\n\tload_context(thread);'),
+    ('\tprocessor_t processor = current_processor();',
+     '\tprocessor_t processor = current_processor();\n\tearly_console_mark(37, "kernel bootstrap thread entered");'),
+    ('\tidle_thread_create(processor);',
+     '\tidle_thread_create(processor);\n\tearly_console_mark(38, "idle thread created");'),
+    ('\tsched_startup();',
+     '\tsched_startup();\n\tearly_console_mark(39, "scheduler startup complete");'),
+    ('\tthread_daemon_init();',
+     '\tthread_daemon_init();\n\tearly_console_mark(40, "thread daemon initialized");'),
+    ('\tkernel_startup_initialize_upto(STARTUP_SUB_THREAD_CALL);',
+     '\tkernel_startup_initialize_upto(STARTUP_SUB_THREAD_CALL);\n\tearly_console_mark(41, "thread-call startup complete");'),
+    ('\tthread_bind(processor);',
+     '\tthread_bind(processor);\n\tearly_console_mark(42, "bootstrap thread bound");\n\tearly_console_disable();'),
 ]:
     assert old in starttxt, "startup.c checkpoint target not matched: " + old.strip()
     starttxt = starttxt.replace(old, new, 1)
