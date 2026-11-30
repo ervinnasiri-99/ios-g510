@@ -20,14 +20,14 @@ const ADT_MAGIC: &[u8; 8] = b"G510ADT1";
 fn parse_value(text: &str, key: &str) -> Option<String> {
     for line in text.lines() {
         let line = line.trim();
-        if line.starts_with('#') || line.starts_with('[') {
+        if line.is_empty() || line.starts_with('#') || line.starts_with('[') {
             continue;
         }
         let (k, v) = line.split_once('=')?;
         if k.trim() != key {
             continue;
         }
-        let v = v.trim();
+        let v = v.split('#').next().unwrap_or("").trim();
         if v.is_empty() {
             return None;
         }
@@ -780,6 +780,13 @@ mod tests {
             u32::from_le_bytes(gz[gz.len() - 4..].try_into().unwrap()),
             input.len() as u32
         );
+    }
+
+    #[test]
+    fn board_values_survive_blank_lines_and_comments() {
+        let text = "# header\n\n[device]\n\nmodel = \"G510\" # note\nsoc = \"MT6765G\"\n";
+        assert_eq!(parse_value(text, "model").as_deref(), Some("G510"));
+        assert_eq!(parse_value(text, "soc").as_deref(), Some("MT6765G"));
     }
 
     #[test]
