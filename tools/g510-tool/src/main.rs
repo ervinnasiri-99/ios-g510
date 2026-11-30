@@ -15,6 +15,7 @@ const BOOT_PART_MAX: usize = 32 * 1024 * 1024;
 const FB_LOWEST: u64 = 0x5e60_5000;
 const CHAIN_OFFSET: usize = 0x4_0000;
 const XNUP_MAGIC: u32 = 0x5055_4E58;
+const ADT_MAGIC: &[u8; 8] = b"G510ADT1";
 
 fn parse_value(text: &str, key: &str) -> Option<String> {
     for line in text.lines() {
@@ -471,6 +472,223 @@ fn cmd_boot_chain(
     Ok(())
 }
 
+// --- Deterministic board descriptor for the G510 loader ---
+
+fn parse_u64_val(raw: &str) -> Result<u64, String> {
+    let clean = raw.trim().trim_matches('"').replace('_', "");
+    if let Some(hex) = clean.strip_prefix("0x").or_else(|| clean.strip_prefix("0X")) {
+        u64::from_str_radix(hex, 16).map_err(|e| format!("bad hex '{raw}': {e}"))
+    } else {
+        clean
+            .parse::<u64>()
+            .map_err(|e| format!("bad integer '{raw}': {e}"))
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct HardwareMap {
+    dram_base: u64,
+    dram_size: u64,
+    fb_base: u64,
+    fb_size: u64,
+    fb_width: u32,
+    fb_height: u32,
+    fb_stride: u32,
+    emmc_mmio: u64,
+    log_lba: u64,
+    log_sectors: u64,
+    toprgu: u64,
+    wifi: u64,
+    audio: u64,
+    touch_reset: u32,
+    touch_irq: u32,
+    reserved: Vec<(String, u64, u64)>,
+}
+
+fn parse_hardware_map(text: &str) -> Result<HardwareMap, String> {
+    let mut hw = HardwareMap::default();
+    let mut section = String::new();
+    let mut current: Option<(String, u64, u64)> = None;
+    for (i, raw) in text.lines().enumerate() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line == "[[memory.reserved]]" {
+            if let Some(r) = current.take() {
+                hw.reserved.push(r);
+            }
+            current = Some((String::new(), 0, 0));
+            section.clear();
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            if let Some(r) = current.take() {
+                hw.reserved.push(r);
+            }
+            section = line[1..line.len() - 1].trim().to_string();
+            continue;
+        }
+        let (k, v) = line
+            .split_once('=')
+            .ok_or_else(|| format!("line {}: expected key = value", i + 1))?;
+        let (k, v) = (k.trim(), v.trim().trim_matches('"').to_string());
+        match (section.as_str(), k) {
+            ("memory", "total_bytes") => hw.dram_size = parse_u64_val(&v)?,
+            ("memory", "kernel_load_phys") => hw.dram_base = parse_u64_val(&v)?,
+            ("display", "fb_base") => hw.fb_base = parse_u64_val(&v)?,
+            ("display", "fb_size") => hw.fb_size = parse_u64_val(&v)?,
+            ("display", "width") => hw.fb_width = parse_u64_val(&v)? as u32,
+            ("display", "height") => hw.fb_height = parse_u64_val(&v)? as u32,
+            ("display", "stride_bytes") => hw.fb_stride = parse_u64_val(&v)? as u32,
+            ("storage", "mmio_base") => hw.emmc_mmio = parse_u64_val(&v)?,
+            ("storage", "early_log_first_lba") => hw.log_lba = parse_u64_val(&v)?,
+            ("storage", "early_log_sectors") => hw.log_sectors = parse_u64_val(&v)?,
+            ("input.touch", "reset_gpio") => hw.touch_reset = parse_u64_val(&v)? as u32,
+            ("input.touch", "irq_gpio_number") => hw.touch_irq = parse_u64_val(&v)? as u32,
+            ("peripherals", "toprgu_base") => hw.toprgu = parse_u64_val(&v)?,
+            ("peripherals", "connsys_base") => hw.wifi = parse_u64_val(&v)?,
+            ("peripherals", "audio_afe_base") => hw.audio = parse_u64_val(&v)?,
+            (_, "base") if current.is_some() => current.as_mut().unwrap().1 = parse_u64_val(&v)?,
+            (_, "size") if current.is_some() => current.as_mut().unwrap().2 = parse_u64_val(&v)?,
+            _ => {}
+        }
+        if let Some(r) = current.as_mut() {
+            if k == "name" {
+                r.0 = v;
+            }
+        }
+    }
+    if let Some(r) = current.take() {
+        hw.reserved.push(r);
+    }
+    Ok(hw)
+}
+
+fn encode_adt(hw: &HardwareMap) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(8 + 4 + 4 + 17 * 8 + hw.reserved.len() * 40);
+    buf.extend_from_slice(ADT_MAGIC);
+    buf.extend_from_slice(&1u32.to_le_bytes());
+    buf.extend_from_slice(&(hw.reserved.len() as u32).to_le_bytes());
+    for v in [
+        hw.dram_base,
+        hw.dram_size,
+        hw.fb_base,
+        hw.fb_size,
+        hw.fb_width as u64,
+        hw.fb_height as u64,
+        hw.fb_stride as u64,
+        hw.emmc_mmio,
+        hw.log_lba,
+        hw.log_sectors,
+        hw.toprgu,
+        hw.wifi,
+        hw.audio,
+        hw.touch_reset as u64,
+        hw.touch_irq as u64,
+    ] {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    for (name, base, size) in &hw.reserved {
+        let mut fixed = [0u8; 24];
+        let bytes = name.as_bytes();
+        let n = bytes.len().min(23);
+        fixed[..n].copy_from_slice(&bytes[..n]);
+        buf.extend_from_slice(&fixed);
+        buf.extend_from_slice(&base.to_le_bytes());
+        buf.extend_from_slice(&size.to_le_bytes());
+    }
+    buf
+}
+
+fn decode_adt(buf: &[u8]) -> Result<HardwareMap, String> {
+    let need = 16 + 15 * 8;
+    if buf.len() < need || &buf[..8] != ADT_MAGIC {
+        return Err("not a G510 board descriptor".into());
+    }
+    if u32::from_le_bytes(buf[8..12].try_into().unwrap()) != 1 {
+        return Err("unsupported descriptor version".into());
+    }
+    let count = u32::from_le_bytes(buf[12..16].try_into().unwrap()) as usize;
+    if buf.len() != need + count * 40 {
+        return Err("descriptor length does not match region count".into());
+    }
+    let mut vals = [0u64; 15];
+    for (i, v) in vals.iter_mut().enumerate() {
+        *v = u64::from_le_bytes(buf[16 + i * 8..24 + i * 8].try_into().unwrap());
+    }
+    let mut hw = HardwareMap {
+        dram_base: vals[0],
+        dram_size: vals[1],
+        fb_base: vals[2],
+        fb_size: vals[3],
+        fb_width: vals[4] as u32,
+        fb_height: vals[5] as u32,
+        fb_stride: vals[6] as u32,
+        emmc_mmio: vals[7],
+        log_lba: vals[8],
+        log_sectors: vals[9],
+        toprgu: vals[10],
+        wifi: vals[11],
+        audio: vals[12],
+        touch_reset: vals[13] as u32,
+        touch_irq: vals[14] as u32,
+        reserved: Vec::with_capacity(count),
+    };
+    for i in 0..count {
+        let off = need + i * 40;
+        let end = buf[off..off + 24].iter().position(|&b| b == 0).unwrap_or(24);
+        hw.reserved.push((
+            String::from_utf8_lossy(&buf[off..off + end]).into_owned(),
+            u64::from_le_bytes(buf[off + 24..off + 32].try_into().unwrap()),
+            u64::from_le_bytes(buf[off + 32..off + 40].try_into().unwrap()),
+        ));
+    }
+    Ok(hw)
+}
+
+fn cmd_adt(path: &Path, out: &Path) -> Result<(), String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let hw = parse_hardware_map(&text)?;
+    if hw.fb_stride < hw.fb_width * 4 {
+        return Err("framebuffer stride smaller than width * 4".into());
+    }
+    let buf = encode_adt(&hw);
+    if let Some(parent) = out.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+    }
+    fs::write(out, &buf).map_err(|e| format!("{}: {e}", out.display()))?;
+    println!(
+        "Wrote {} ({} B, sha1={}, {} reserved regions)",
+        out.display(),
+        buf.len(),
+        hex(&sha1_bytes(&buf)),
+        hw.reserved.len()
+    );
+    Ok(())
+}
+
+fn cmd_adt_check(path: &Path) -> Result<(), String> {
+    let buf = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let hw = decode_adt(&buf)?;
+    println!(
+        "G510 descriptor: RAM {:#x}..{:#x} | FB {:#x} {}x{} stride {} | MSDC {:#x} | log LBA {} + {} sectors | {} regions",
+        hw.dram_base,
+        hw.dram_base + hw.dram_size,
+        hw.fb_base,
+        hw.fb_width,
+        hw.fb_height,
+        hw.fb_stride,
+        hw.emmc_mmio,
+        hw.log_lba,
+        hw.log_sectors,
+        hw.reserved.len()
+    );
+    Ok(())
+}
+
 fn usage() -> ! {
     eprintln!("usage:");
     eprintln!("  g510-tool hw-check [--hardware PATH]");
@@ -478,6 +696,8 @@ fn usage() -> ! {
     eprintln!("  g510-tool boot-chain <stock_boot.img> <android.Image> <mtkloader.Image> <xnup.bin> <out_boot.img>");
     eprintln!("  g510-tool boot-info <boot.img>");
     eprintln!("  g510-tool emmc-log <dump.bin>");
+    eprintln!("  g510-tool adt <hardware.toml> <out.bin>");
+    eprintln!("  g510-tool adt-check <out.bin>");
     std::process::exit(2);
 }
 
@@ -509,6 +729,8 @@ fn main() {
         ),
         Some("boot-info") if args.len() == 2 => cmd_boot_info(Path::new(&args[1])),
         Some("emmc-log") if args.len() == 2 => cmd_emmc_log(Path::new(&args[1])),
+        Some("adt") if args.len() == 3 => cmd_adt(Path::new(&args[1]), Path::new(&args[2])),
+        Some("adt-check") if args.len() == 2 => cmd_adt_check(Path::new(&args[1])),
         _ => usage(),
     };
     if let Err(e) = result {
@@ -558,6 +780,30 @@ mod tests {
             u32::from_le_bytes(gz[gz.len() - 4..].try_into().unwrap()),
             input.len() as u32
         );
+    }
+
+    #[test]
+    fn adt_roundtrip() {
+        let hw = HardwareMap {
+            dram_base: 0x4008_0000,
+            dram_size: 0xC000_0000,
+            fb_base: 0x7e25_0000,
+            fb_size: 0x00fb_0000,
+            fb_width: 720,
+            fb_height: 1600,
+            fb_stride: 2944,
+            emmc_mmio: 0x1123_0000,
+            log_lba: 0,
+            log_sectors: 0,
+            toprgu: 0x1000_7000,
+            wifi: 0,
+            audio: 0x1122_0000,
+            touch_reset: 174,
+            touch_irq: 0,
+            reserved: vec![("lk_framebuffer".into(), 0x7e25_0000, 0x00fb_0000)],
+        };
+        let decoded = decode_adt(&encode_adt(&hw)).unwrap();
+        assert_eq!(decoded, hw);
     }
 
     #[test]

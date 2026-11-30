@@ -79,6 +79,9 @@ early_log_first_lba = 0
 early_log_sectors = 0
 
 [display]
+# Primary candidate from DT reserved memory; the DTBO atag alternative is below.
+fb_base = 0x7e250000
+fb_size = 0x00fb0000
 panel = "nt35695B_fhd_dsi_cmd_auo_rt5081_drv"
 mode = "DSI command mode"
 width = 720
@@ -122,6 +125,8 @@ gicd_base = 0x0c000000
 gicr_base = 0x0c100000
 gpu_family = "PowerVR Rogue"
 gpu = "GE8320"
+# FILL: CONNSYS MMIO base from the stock DTB; not yet read on this device.
+connsys_base = 0
 connsys_chip = 0x6765
 connsys_gen = "gen4m"
 wifi_companion = "MT6631"
