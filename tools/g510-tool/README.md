@@ -17,3 +17,11 @@ cargo run -p g510-tool -- boot-pack <stock_boot.img> <shim.gz> <xnu.bin> <out_bo
 ```
 
 Builds an Android Boot Image v2 with the shim in the kernel slot and the MAPPLEPL XNU payload in the ramdisk slot, keeping the stock DTB. Layout checks use the G510's 32 MiB `boot_a` partition and the lower of the two measured framebuffer bases. The output is a file only; nothing is flashed. Boot-image parsing, SHA-1 image ID and page alignment follow the MIT `angelica-tool` in this repository.
+
+## boot-chain
+
+```
+cargo run -p g510-tool -- boot-chain <stock_boot.img> <android.Image> <mtkloader.Image> <xnup.bin> <out_boot.img>
+```
+
+Builds Open Mapple's `lk-chain` layout: mtkloader at `+0x0`, the stock Android ARM64 Image at `+0x40000`, XNUP after it, gzip-wrapped into the stock boot image's kernel slot. The caller supplies an already-decompressed Android Image; the tool never decompresses vendor images. Gzip uses stored DEFLATE blocks and CRC32 in pure Rust, so no crate or external binary is needed.

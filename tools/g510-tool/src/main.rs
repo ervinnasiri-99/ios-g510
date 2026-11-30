@@ -13,6 +13,8 @@ const BOOT_MAGIC: &[u8; 8] = b"ANDROID!";
 const BOOT_PART_MAX: usize = 32 * 1024 * 1024;
 // Lower of the two measured framebuffer candidates in hardware.toml.
 const FB_LOWEST: u64 = 0x5e60_5000;
+const CHAIN_OFFSET: usize = 0x4_0000;
+const XNUP_MAGIC: u32 = 0x5055_4E58;
 
 fn parse_value(text: &str, key: &str) -> Option<String> {
     for line in text.lines() {
@@ -189,6 +191,45 @@ fn hex(bytes: &[u8]) -> String {
     s
 }
 
+fn crc32_bytes(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+/// Deterministic RFC 1952 gzip with stored (uncompressed) DEFLATE blocks.
+/// Every bootloader gzip decompressor handles BTYPE=00; size costs more than
+/// speed here, and the tool stays dependency-free.
+fn gzip_stored(input: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(input.len() + input.len() / 65535 * 5 + 18);
+    out.extend_from_slice(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3]);
+    let mut off = 0usize;
+    while off < input.len() {
+        let n = (input.len() - off).min(0xFFFF);
+        let last = off + n == input.len();
+        out.push(if last { 1 } else { 0 });
+        out.extend_from_slice(&(n as u16).to_le_bytes());
+        out.extend_from_slice(&(!(n as u16)).to_le_bytes());
+        out.extend_from_slice(&input[off..off + n]);
+        off += n;
+    }
+    if input.is_empty() {
+        out.extend_from_slice(&[1, 0, 0, 0xFF, 0xFF]);
+    }
+    out.extend_from_slice(&crc32_bytes(input).to_le_bytes());
+    out.extend_from_slice(&(input.len() as u32).to_le_bytes());
+    out
+}
+
 struct BootV2 {
     header: Vec<u8>,
     page_size: usize,
@@ -312,10 +353,91 @@ fn cmd_boot_pack(stock: &Path, shim: &Path, xnu: &Path, out_path: &Path) -> Resu
     Ok(())
 }
 
+/// Build Open Mapple's `lk-chain` layout:
+/// mtkloader Image @ +0, stock Android Image @ +0x40000, XNUP @ +align16(android).
+/// The chain blob is gzip-wrapped into the stock boot image's kernel slot.
+/// The caller supplies an already-decompressed Android ARM64 Image; this
+/// tool never decompresses vendor images.
+fn cmd_boot_chain(
+    stock: &Path,
+    android_image: &Path,
+    loader: &Path,
+    xnup_path: &Path,
+    out_path: &Path,
+) -> Result<(), String> {
+    let raw = fs::read(stock).map_err(|e| format!("{}: {e}", stock.display()))?;
+    let android = fs::read(android_image)
+        .map_err(|e| format!("{}: {e}", android_image.display()))?;
+    let loader_bytes = fs::read(loader).map_err(|e| format!("{}: {e}", loader.display()))?;
+    let xnup = fs::read(xnup_path).map_err(|e| format!("{}: {e}", xnup_path.display()))?;
+
+    if loader_bytes.len() < 0x40
+        || &loader_bytes[0x38..0x3C] != b"ARM\x64"
+        || loader_bytes.len() > CHAIN_OFFSET
+    {
+        return Err(format!(
+            "{} is not an ARM64 Image <= {CHAIN_OFFSET:#x} bytes",
+            loader.display()
+        ));
+    }
+    if android.len() < 0x40 || &android[0x38..0x3C] != b"ARM\x64" {
+        return Err(format!(
+            "{} is not an uncompressed ARM64 Image",
+            android_image.display()
+        ));
+    }
+    if xnup.len() < 8
+        || u32::from_le_bytes(xnup[..4].try_into().unwrap()) != XNUP_MAGIC
+    {
+        return Err(format!("{} has no XNUP magic", xnup_path.display()));
+    }
+
+    let linux_size = u64::from_le_bytes(android[0x10..0x18].try_into().unwrap()) as usize;
+    let android_n = android.len();
+    let payload_off = CHAIN_OFFSET + align_up(android_n, 16);
+    let blob_n = payload_off + xnup.len();
+    let total = (CHAIN_OFFSET + linux_size).max(blob_n);
+    let image_span = (total + 0xFFFFF) & !0xFFFFFusize;
+
+    let mut blob = vec![0u8; blob_n];
+    blob[..loader_bytes.len()].copy_from_slice(&loader_bytes);
+    blob[0x10..0x18].copy_from_slice(&(image_span as u64).to_le_bytes());
+    blob[0x28..0x30].copy_from_slice(&(android_n as u64).to_le_bytes());
+    blob[0x30..0x38].copy_from_slice(&(payload_off as u64).to_le_bytes());
+    blob[CHAIN_OFFSET..CHAIN_OFFSET + android_n].copy_from_slice(&android);
+    blob[payload_off..].copy_from_slice(&xnup);
+
+    let mut b = parse_boot_v2(&raw)?;
+    b.parts[0] = gzip_stored(&blob);
+    let out = assemble_boot_v2(&b)?;
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+    }
+    fs::write(out_path, &out).map_err(|e| format!("{}: {e}", out_path.display()))?;
+    println!(
+        "Chained boot image -> {} ({} B, {:.2} MiB, sha1={})",
+        out_path.display(),
+        out.len(),
+        out.len() as f64 / 1048576.0,
+        hex(&sha1_bytes(&out))
+    );
+    println!(
+        "  loader={} B @ +0x0 | Android={} B @ +{CHAIN_OFFSET:#x} | XNUP={} B @ +{payload_off:#x} | gzip={} B | span={image_span:#x}",
+        loader_bytes.len(),
+        android_n,
+        xnup.len(),
+        b.parts[0].len()
+    );
+    Ok(())
+}
+
 fn usage() -> ! {
     eprintln!("usage:");
     eprintln!("  g510-tool hw-check [--hardware PATH]");
     eprintln!("  g510-tool boot-pack <stock_boot.img> <shim.gz> <xnu.bin> <out_boot.img>");
+    eprintln!("  g510-tool boot-chain <stock_boot.img> <android.Image> <mtkloader.Image> <xnup.bin> <out_boot.img>");
     std::process::exit(2);
 }
 
@@ -338,6 +460,13 @@ fn main() {
             Path::new(&args[3]),
             Path::new(&args[4]),
         ),
+        Some("boot-chain") if args.len() == 6 => cmd_boot_chain(
+            Path::new(&args[1]),
+            Path::new(&args[2]),
+            Path::new(&args[3]),
+            Path::new(&args[4]),
+            Path::new(&args[5]),
+        ),
         _ => usage(),
     };
     if let Err(e) = result {
@@ -355,6 +484,37 @@ mod tests {
         assert_eq!(
             hex(&sha1_bytes(b"abc")),
             "a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
+    }
+
+    #[test]
+    fn crc32_known_vector() {
+        assert_eq!(crc32_bytes(b"123456789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn gzip_stored_blocks_roundtrip() {
+        let input = b"lk-chain payload for G510";
+        let gz = gzip_stored(input);
+        assert_eq!(&gz[..10], &[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3]);
+        let mut off = 10usize;
+        let mut data = Vec::new();
+        loop {
+            let header = gz[off];
+            let n = u16::from_le_bytes(gz[off + 1..off + 3].try_into().unwrap()) as usize;
+            let inv = u16::from_le_bytes(gz[off + 3..off + 5].try_into().unwrap());
+            assert_eq!(!n as u16, inv);
+            data.extend_from_slice(&gz[off + 5..off + 5 + n]);
+            off += 5 + n;
+            if header & 1 != 0 {
+                break;
+            }
+        }
+        assert_eq!(data, input);
+        assert_eq!(&gz[gz.len() - 8..gz.len() - 4], &crc32_bytes(input).to_le_bytes());
+        assert_eq!(
+            u32::from_le_bytes(gz[gz.len() - 4..].try_into().unwrap()),
+            input.len() as u32
         );
     }
 
