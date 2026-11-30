@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "drivers/angelica-hw",
     "tools/angelica-tool",
+    "tools/g510-tool",
 ]
 
 [profile.release]
