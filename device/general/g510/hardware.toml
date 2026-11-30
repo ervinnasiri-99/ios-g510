@@ -1,0 +1,129 @@
+# General Mobile GM 21 Plus (G510) hardware map.
+# Only values read from the connected phone or from the shipped DTB/DTBO are written here.
+# Candidate values are marked and must be proven by a boot log before use.
+# Evidence: https://github.com/ervinnasiri-99/android_device_general_g510/tree/main/evidence
+
+[device]
+brand = "General Mobile"
+market_name = "GM 21 Plus"
+model = "G510"
+codename = "k65v1_64_bsp"
+soc = "MT6765G"
+soc_alt = "MT6765"
+dt_compatible = "mediatek,MT6765"
+arch = "arm64"
+android = "12 (SP1A.210812.016, API 31)"
+bootloader = "unlocked (ro.boot.flash.locked=0, verifiedbootstate=orange)"
+slots = "a/b"
+
+[cpu]
+cores = 8
+part = "0xd03"
+name = "ARM Cortex-A53"
+isa = "ARMv8-A (fp asimd aes pmull sha1 sha2 crc32)"
+
+[memory]
+total_bytes = 0x40000000
+kernel_load_phys = 0x40080000
+dram_end = 0x13fffffff
+# Candidate XNU range from live /proc/iomem; verify with fbdiag before flashing.
+xnu_phys_base_candidate = 0xc0000000
+xnu_size_candidate = 0x7ff00000
+
+[[memory.reserved]]
+name = "lk_framebuffer"
+base = 0x7e250000
+size = 0x00fb0000
+
+[[memory.reserved]]
+name = "ramoops_pstore"
+base = 0x47c90000
+size = 0x000e0000
+
+[[memory.reserved]]
+name = "atf_reserved"
+base = 0x47d80000
+size = 0x00050000
+
+[[memory.reserved]]
+name = "tee_secmem"
+base = 0x7f400000
+size = 0x00200000
+
+[[memory.reserved]]
+name = "teei_reserved"
+base = 0x70000000
+size = 0x03c00000
+# Candidate warm-reset marker/panic log inside this region; not confirmed.
+marker_pa_candidate = 0x47d60000
+panic_log_pa_candidate = 0x47d61000
+
+[storage]
+type = "emmc"
+controller = "mediatek,msdc"
+mmio_base = 0x11230000
+mmio_size = 0x00010000
+irq = 79
+bus_width = 8
+max_frequency_hz = 200000000
+partition_scheme = "A/B with dynamic super"
+userdata = "mmcblk0p41"
+boot_a = "mmcblk0p23"
+dtbo_a = "mmcblk0p25"
+early_log_partition = "flashinfo"
+
+[display]
+panel = "nt35695B_fhd_dsi_cmd_auo_rt5081_drv"
+mode = "DSI command mode"
+width = 720
+height = 1600
+stride_bytes = 2944
+refresh_hz = 60
+ovl0_base = 0x1400b000
+disp_mutex_en = 0x14001020
+disp_mutex_run = 0x14001024
+# The DTBO video LFBB tag gives 0x5e605000; the DT reserved-memory reg gives 0x7e250000.
+# Both are recorded; pick only after a boot log proves which one the LK uses.
+dtbo_videolfb_base_candidate = 0x5e605000
+dtbo_videolfb_vram_bytes = 0x017bb000
+
+[input.touch]
+compatible = "focaltech,fts"
+bus = "spi"
+max_points = 10
+coords_width = 720
+coords_height = 1600
+reset_gpio = 174
+reset_flags = 1
+# DTBO overlay uses a placeholder GPIO controller phandle; number/flags are 0/2.
+irq_gpio_number = 0
+irq_gpio_flags = 2
+gpio_controller_phandle = "unresolved in overlay"
+
+[input.buttons]
+compatible = "mediatek,kpd"
+kpd_mmio_base = 0x10010000
+pwrap_mmio_base = 0x1000d000
+pmic = "MT6357"
+power_key_code = 116
+reset_key_code = 115
+
+[peripherals]
+toprgu_base = 0x10007000
+timer_base = 0x10017000
+uart_base = 0x11020000
+gicd_base = 0x0c000000
+gicr_base = 0x0c100000
+gpu_family = "PowerVR Rogue"
+gpu = "GE8320"
+connsys_chip = 0x6765
+connsys_gen = "gen4m"
+wifi_companion = "MT6631"
+wifi_firmware_tag = "CERVINO_SOC1_0_E1_ASIC"
+audio_afe_base = 0x11220000
+audio_codec = "MT6357"
+
+[evidence]
+main_dtb_sha256 = "48709957e9d77b16c36eadb21439c70ac6beec78b6af9563a8de99db901e6ceb"
+dtbo_sha256 = "2cb9e2d88b74635bd336343412bf5abfe53a2d889c85719f20415b52b8ac30eb"
+source = "https://github.com/ervinnasiri-99/android_device_general_g510/tree/main/evidence"
