@@ -141,6 +141,47 @@ pub extern "C" fn g510_in_range(lba: u64, count: u32, first: u64, sectors: u64) 
     i32::from(in_range(lba, count, first, sectors))
 }
 
+/// LK framebuffer handoff. Both base candidates come from the shipped trees;
+/// neither is guessed. The caller supplies the address and pitch observed on
+/// OVL0, and this returns a validated descriptor or `None`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VideoBootInfo {
+    pub base: u64,
+    pub size: u64,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub layer: u8,
+}
+
+/// Pick the framebuffer only when the observed address lies inside one of the
+/// measured reserved regions and the pitch matches the 720x1600 panel.
+pub fn select_framebuffer(
+    observed_base: u64,
+    observed_stride: u32,
+    candidates: &[(u64, u64)],
+) -> Option<VideoBootInfo> {
+    if observed_stride < (PANEL_W as u32) * 4 || observed_stride > 4096 {
+        return None;
+    }
+    let (base, region_size) = candidates.iter().copied().find(|(base, size)| {
+        *size != 0 && observed_base >= *base && observed_base < base.saturating_add(*size)
+    })?;
+    let size = (observed_stride as u64) * (PANEL_H as u64);
+    if size > region_size {
+        return None;
+    }
+    Some(VideoBootInfo {
+        base: observed_base,
+        size,
+        width: PANEL_W as u32,
+        height: PANEL_H as u32,
+        stride: observed_stride,
+        layer: 0,
+    })
+}
+
 /// FocalTech FTS touch report, 6 bytes per point after the TD_STATUS byte.
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -255,6 +296,17 @@ mod tests {
         assert!(in_range(0x13F, 1, 0x100, 64));
         assert!(!in_range(0x140, 1, 0x100, 64));
         assert!(!in_range(u64::MAX, 2, 0, u64::MAX));
+    }
+
+    #[test]
+    fn framebuffer_candidates_are_validated() {
+        let candidates = [(0x7e25_0000u64, 0x00fb_0000u64), (0x5e60_5000, 0x017b_b000)];
+        let ok = select_framebuffer(0x7e25_0000, 2944, &candidates).unwrap();
+        assert_eq!(ok.size, 2944 * 1600);
+        assert_eq!(ok.width, 720);
+        assert!(select_framebuffer(0x5e60_5000, 2944, &candidates).is_some());
+        assert!(select_framebuffer(0x1234_0000, 2944, &candidates).is_none());
+        assert!(select_framebuffer(0x7e25_0000, 1024, &candidates).is_none());
     }
 
     #[test]
