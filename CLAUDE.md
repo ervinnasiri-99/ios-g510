@@ -9,7 +9,7 @@
 
 ## iOSOnAnd tracker
 
-This port is at https://hackios.appaiproxy.com/device/gm-21-plus (repo `ervinnasiri-99/ios-g510`, phone `gm-21-plus`). Follow the `iosonand-tracker` skill (`.claude/skills/iosonand-tracker/SKILL.md`; latest at https://hackios.appaiproxy.com/SKILL.md):
+This port is at https://hackios.appaiproxy.com/device/general-mobile-gm-21-plus (repo `ervinnasiri-99/ios-g510`, phone `general-mobile-gm-21-plus`). Follow the `iosonand-tracker` skill (`.claude/skills/iosonand-tracker/SKILL.md`; latest at https://hackios.appaiproxy.com/SKILL.md):
 
 - keep `cli.mjs` outside the repo (`~/.local/share/iosonand/cli.mjs`) and verify its sha256 before running;
 - prefs in `~/.config/iosonand/agent-prefs.json`: `updates: auto`, `posts: ask`, `asked: 2026-11-30`. Update areas/features/GPU/GPU issues after a boot that proves or breaks something, and report the changes; post releases only after a yes;

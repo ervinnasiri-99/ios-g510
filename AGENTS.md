@@ -12,12 +12,12 @@ Forked from `ssstelarix/ios-angelica` (MIT). Target: General Mobile GM 21 Plus, 
 
 ## iOSOnAnd tracker
 
-This port is at https://hackios.appaiproxy.com/device/gm-21-plus (repo `ervinnasiri-99/ios-g510`, phone `gm-21-plus`). Follow the `iosonand-tracker` skill (`.claude/skills/iosonand-tracker/SKILL.md`; latest at https://hackios.appaiproxy.com/SKILL.md):
+This port is at https://hackios.appaiproxy.com/device/general-mobile-gm-21-plus (repo `ervinnasiri-99/ios-g510`, phone `general-mobile-gm-21-plus`). Follow the `iosonand-tracker` skill (`.claude/skills/iosonand-tracker/SKILL.md`; latest at https://hackios.appaiproxy.com/SKILL.md):
 
 - keep `cli.mjs` outside the repo (`~/.local/share/iosonand/cli.mjs`) and read/verify its sha256 before running;
 - tracker prefs for this repo and phone: `updates: auto`, `posts: ask`, `asked: 2026-11-30` in `~/.config/iosonand/agent-prefs.json`. After a phone boot or release, update areas, features, GPU record and GPU issues when `auto`, and report what changed; publish release/progress text only after a yes;
 - always ask and show the exact file and caption before uploading any screenshot or clip (`--photo`, `media-upload`, `update` with files), even with `updates: auto`;
 - sign in only by gist proof (`node ~/.local/share/iosonand/cli.mjs login`) or a scoped `TRACKER_TOKEN=ion_...`; never put a key in a tracked file, commit, log, issue or PR;
 - never include personal data, serials, IMEIs, vendor blobs or keys in a detail, note or caption; only claim what a log, capture or pushed doc shows;
-- read before writing (`<CLI> status-get --device gm-21-plus`, `<CLI> areas`), and cite a public commit, pushed doc or release as `--source`;
+- read before writing (`<CLI> status-get --device general-mobile-gm-21-plus`, `<CLI> areas`), and cite a public commit, pushed doc or release as `--source`;
 - if the tracker is unreachable, use `<CLI> queue ...` and flush later.
