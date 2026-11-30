@@ -110,6 +110,16 @@ fn main() {
         }
     }
 
+    let log_first = parse_value(&text, "early_log_first_lba")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    let log_sectors = parse_value(&text, "early_log_sectors")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    if log_first == 0 || log_sectors == 0 {
+        println!("note: flashinfo LBA/sectors are a FILL; early-log writes fail closed");
+    }
+
     if failed == 0 {
         println!("g510 hw-check: board map matches the connected phone");
     } else {

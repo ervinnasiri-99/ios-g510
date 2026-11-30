@@ -45,6 +45,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "g510-hw"
+version = "0.1.0"
+
+[[package]]
 name = "g510-tool"
 version = "0.1.0"
 

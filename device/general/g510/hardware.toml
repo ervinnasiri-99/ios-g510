@@ -71,6 +71,12 @@ userdata = "mmcblk0p41"
 boot_a = "mmcblk0p23"
 dtbo_a = "mmcblk0p25"
 early_log_partition = "flashinfo"
+# FILL: flashinfo first LBA and sector count from the stock GPT/scatter.
+# Shell cannot read /proc/partitions or sysfs start, so both stay zero until
+# rooted or recovered from the scatter file. Zero makes all early-log writes
+# fail closed in g510_msdc_write().
+early_log_first_lba = 0
+early_log_sectors = 0
 
 [display]
 panel = "nt35695B_fhd_dsi_cmd_auo_rt5081_drv"
