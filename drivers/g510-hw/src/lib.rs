@@ -165,7 +165,7 @@ pub fn select_framebuffer(
     if observed_stride < (PANEL_W as u32) * 4 || observed_stride > 4096 {
         return None;
     }
-    let (base, region_size) = candidates.iter().copied().find(|(base, size)| {
+    let (_base, region_size) = candidates.iter().copied().find(|(base, size)| {
         *size != 0 && observed_base >= *base && observed_base < base.saturating_add(*size)
     })?;
     let size = (observed_stride as u64) * (PANEL_H as u64);
