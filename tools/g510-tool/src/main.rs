@@ -309,6 +309,44 @@ fn assemble_boot_v2(b: &BootV2) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+fn cmd_boot_info(path: &Path) -> Result<(), String> {
+    let raw = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let b = parse_boot_v2(&raw)?;
+    let cmd_end = b.header[64..576]
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(512);
+    let cmdline = String::from_utf8_lossy(&b.header[64..64 + cmd_end]);
+    println!("boot image   : {} ({} B, page={})", path.display(), raw.len(), b.page_size);
+    println!("kernel       : {} B @ {:#010x}", b.parts[0].len(), b.kernel_addr);
+    println!("ramdisk      : {} B @ {:#010x}", b.parts[1].len(), b.ramdisk_addr);
+    println!("dtb          : {} B @ {:#010x}", b.parts[4].len(), b.dtb_addr);
+    println!("cmdline      : {cmdline}");
+    if raw.len() > BOOT_PART_MAX {
+        return Err(format!("image exceeds G510's {BOOT_PART_MAX} B boot_a partition"));
+    }
+    println!("partition    : OK (fits 32 MiB boot_a)");
+    Ok(())
+}
+
+fn cmd_emmc_log(path: &Path) -> Result<(), String> {
+    let data = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let end = data
+        .iter()
+        .rposition(|&b| b != 0x00 && b != 0xFF)
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    if end == 0 {
+        println!("(empty log: all 0x00 or 0xFF)");
+        return Ok(());
+    }
+    print!("{}", String::from_utf8_lossy(&data[..end]));
+    if end == 0 || data[end - 1] != b'\n' {
+        println!();
+    }
+    Ok(())
+}
+
 fn cmd_boot_pack(stock: &Path, shim: &Path, xnu: &Path, out_path: &Path) -> Result<(), String> {
     let raw = fs::read(stock).map_err(|e| format!("{}: {e}", stock.display()))?;
     let shim_bytes = fs::read(shim).map_err(|e| format!("{}: {e}", shim.display()))?;
@@ -438,6 +476,8 @@ fn usage() -> ! {
     eprintln!("  g510-tool hw-check [--hardware PATH]");
     eprintln!("  g510-tool boot-pack <stock_boot.img> <shim.gz> <xnu.bin> <out_boot.img>");
     eprintln!("  g510-tool boot-chain <stock_boot.img> <android.Image> <mtkloader.Image> <xnup.bin> <out_boot.img>");
+    eprintln!("  g510-tool boot-info <boot.img>");
+    eprintln!("  g510-tool emmc-log <dump.bin>");
     std::process::exit(2);
 }
 
@@ -467,6 +507,8 @@ fn main() {
             Path::new(&args[4]),
             Path::new(&args[5]),
         ),
+        Some("boot-info") if args.len() == 2 => cmd_boot_info(Path::new(&args[1])),
+        Some("emmc-log") if args.len() == 2 => cmd_emmc_log(Path::new(&args[1])),
         _ => usage(),
     };
     if let Err(e) = result {
