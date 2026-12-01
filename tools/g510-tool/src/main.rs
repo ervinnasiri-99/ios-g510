@@ -4,8 +4,11 @@
 //! in this repository, with G510's 32 MiB boot partition and measured
 //! framebuffer candidates. No Python and no external crates.
 
+use flate2::write::DeflateEncoder;
+use flate2::{Compression, Crc};
 use std::env;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -192,6 +195,7 @@ fn hex(bytes: &[u8]) -> String {
     s
 }
 
+#[cfg(test)]
 fn crc32_bytes(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &b in data {
@@ -210,6 +214,7 @@ fn crc32_bytes(data: &[u8]) -> u32 {
 /// Deterministic RFC 1952 gzip with stored (uncompressed) DEFLATE blocks.
 /// Every bootloader gzip decompressor handles BTYPE=00; size costs more than
 /// speed here, and the tool stays dependency-free.
+#[cfg(test)]
 fn gzip_stored(input: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(input.len() + input.len() / 65535 * 5 + 18);
     out.extend_from_slice(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3]);
@@ -229,6 +234,25 @@ fn gzip_stored(input: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&crc32_bytes(input).to_le_bytes());
     out.extend_from_slice(&(input.len() as u32).to_le_bytes());
     out
+}
+
+/// Deterministic RFC 1952 gzip at level 9 with the Unix OS byte, matching
+/// Open Mapple's gzip9() and fitting the G510's 32 MiB boot partition.
+fn gzip_deflate(input: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(input.len() / 2 + 64);
+    out.extend_from_slice(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 2, 3]);
+    {
+        let mut enc = DeflateEncoder::new(&mut out, Compression::best());
+        enc.write_all(input)
+            .map_err(|e| format!("deflate write: {e}"))?;
+        enc.finish()
+            .map_err(|e| format!("deflate finish: {e}"))?;
+    }
+    let mut crc = Crc::new();
+    crc.update(input);
+    out.extend_from_slice(&crc.sum().to_le_bytes());
+    out.extend_from_slice(&(input.len() as u32).to_le_bytes());
+    Ok(out)
 }
 
 struct BootV2 {
@@ -447,7 +471,7 @@ fn cmd_boot_chain(
     blob[payload_off..].copy_from_slice(&xnup);
 
     let mut b = parse_boot_v2(&raw)?;
-    b.parts[0] = gzip_stored(&blob);
+    b.parts[0] = gzip_deflate(&blob)?;
     let out = assemble_boot_v2(&b)?;
     if let Some(parent) = out_path.parent() {
         if !parent.as_os_str().is_empty() {
