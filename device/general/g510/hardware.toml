@@ -71,12 +71,16 @@ userdata = "mmcblk0p41"
 boot_a = "mmcblk0p23"
 dtbo_a = "mmcblk0p25"
 early_log_partition = "flashinfo"
-# FILL: flashinfo first LBA and sector count from the stock GPT/scatter.
-# Shell cannot read /proc/partitions or sysfs start, so both stay zero until
-# rooted or recovered from the scatter file. Zero makes all early-log writes
-# fail closed in g510_msdc_write().
-early_log_first_lba = 0
-early_log_sectors = 0
+# From MT6765_Android_scatter.txt: flashinfo at 0xffff0080, size 0x1000000 bytes.
+early_log_first_lba = 0x7fff80
+early_log_sectors = 0x8000
+lk_a_first_lba = 0xe3800
+boot_a_first_lba = 0xe4000
+boot_a_sectors = 0x10000
+dtbo_a_first_lba = 0x114000
+super_first_lba = 0x19c000
+userdata_first_lba = 0x9a8000
+userdata_sectors = 0x600000
 
 [display]
 # Primary candidate from DT reserved memory; the DTBO atag alternative is below.
@@ -125,8 +129,10 @@ gicd_base = 0x0c000000
 gicr_base = 0x0c100000
 gpu_family = "PowerVR Rogue"
 gpu = "GE8320"
-# FILL: CONNSYS MMIO base from the stock DTB; not yet read on this device.
-connsys_base = 0
+# From the stock DTB: wifi@18000000 reg 0x18000000 size 0x100000, irq 268.
+connsys_base = 0x18000000
+connsys_size = 0x100000
+connsys_irq = 268
 connsys_chip = 0x6765
 connsys_gen = "gen4m"
 wifi_companion = "MT6631"

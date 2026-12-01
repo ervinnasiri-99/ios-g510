@@ -106,10 +106,10 @@ fn cmd_hw_check(path: &Path) -> Result<(), String> {
     }
 
     let log_first = parse_value(&text, "early_log_first_lba")
-        .and_then(|v| v.parse::<u64>().ok())
+        .and_then(|v| parse_u64_val(&v).ok())
         .unwrap_or(0);
     let log_sectors = parse_value(&text, "early_log_sectors")
-        .and_then(|v| v.parse::<u64>().ok())
+        .and_then(|v| parse_u64_val(&v).ok())
         .unwrap_or(0);
     if log_first == 0 || log_sectors == 0 {
         println!("note: flashinfo LBA/sectors are a FILL; early-log writes fail closed");
