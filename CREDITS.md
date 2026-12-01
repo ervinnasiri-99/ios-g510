@@ -22,5 +22,9 @@ This port builds upon open-source work from the iOS-on-Android community. Every 
    - **License:** MIT (added driver/shim files) & APSL 2.0 (XNU modifications).
    - **Used for:** `speaker_guard.c` (-20 dB speaker protection), XNU ARM64 mobile patches, and `MT6765` `720x1600` CPU `IOMobileFramebuffer` validation reference.
 
-6. **Linux Kernel & Mesa 3D** (Hardware Reference Only for GPL-2.0; MIT for Mesa)
+6. **Open Mapple release `spaced-1.0` prebuilt loader** (`open-mapple/mapple_releases`, `mtkloader.bin`)
+   - **License:** MIT, from `open-mapple/mapple_loader` (`mtk/loader/`, `LICENSE`, `NOTICE`).
+   - **Used for:** `lk-chain` format verification and the loader slot in `g510-tool boot-chain`. SHA-256 and provenance are in `docs/mtkloader.md`; the binary stays in git-ignored `backups/` and is never committed.
+
+7. **Linux Kernel & Mesa 3D** (Hardware Reference Only for GPL-2.0; MIT for Mesa)
    - Linux `drivers/gpu/drm/imagination/`, FocalTech `fts_ts`, and MediaTek `mt6765` device trees are consulted strictly as hardware register/protocol specifications; no GPL code is copied into MIT/APSL kernel or Rust components. Mesa `src/imagination` is MIT-licensed.
