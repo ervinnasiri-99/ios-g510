@@ -227,8 +227,10 @@ extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 extern uint32_t mapple_log_copy(uint64_t *pos, char *out, uint32_t max);
 
 static volatile uint8_t *s_msdc0 = 0;
-static volatile uint8_t *s_ramoops = 0;
 static volatile uint8_t *s_toprgu = 0;
+
+#define G510_EARLY_TOPRGU_VA ((vm_offset_t)0xfffffff000607000ULL)
+#define G510_EARLY_MSDC0_VA  ((vm_offset_t)0xfffffff000830000ULL)
 static uint64_t s_copied_pos = 0u;
 static uint32_t s_panic_sec = 30u;
 static uint32_t s_panic_fb = 0u;
@@ -284,7 +286,7 @@ void g510_xnu_bootlog_sync(void) {
         }
         for (uint32_t i = 0; i < n; i++) {
             record_line_char(buf[i]);
-            g510_bootlog_putc(s_msdc0, s_ramoops, buf[i], up, version, ba);
+            g510_bootlog_putc(s_msdc0, 0, buf[i], up, version, ba);
         }
     }
 }
@@ -295,7 +297,6 @@ void g510_xnu_bootlog_start(void) {
     (void)PE_parse_boot_argn("g510panic", &s_panic_sec, sizeof(s_panic_sec));
     (void)PE_parse_boot_argn("g510panic_fb", &s_panic_fb, sizeof(s_panic_fb));
 
-    s_ramoops = (volatile uint8_t *)ml_io_map((vm_offset_t)0x47cd0000u, (vm_size_t)0x40000u);
     s_toprgu = (volatile uint8_t *)ml_io_map((vm_offset_t)G510_TOPRGU_BASE, (vm_size_t)0x1000u);
     if (log_lba == (uint32_t)G510_FLASHINFO_FIRST_LBA) {
         s_msdc0 = (volatile uint8_t *)ml_io_map((vm_offset_t)G510_MSDC0_BASE, (vm_size_t)0x10000u);
@@ -306,10 +307,34 @@ void g510_xnu_bootlog_start(void) {
     g510_xnu_bootlog_sync();
 }
 
+extern int early_console_is_relocated(void);
+
 void g510_xnu_panic_hook(unsigned int type) {
     (void)type;
     if (!s_toprgu) {
-        return;
+        if (!early_console_is_relocated()) {
+            return;
+        }
+        uint32_t log_lba = (uint32_t)G510_FLASHINFO_FIRST_LBA;
+        (void)PE_parse_boot_argn("mp_emmc_log_lba", &log_lba, sizeof(log_lba));
+        (void)PE_parse_boot_argn("g510panic", &s_panic_sec, sizeof(s_panic_sec));
+        (void)PE_parse_boot_argn("g510panic_fb", &s_panic_fb, sizeof(s_panic_fb));
+        s_toprgu = (volatile uint8_t *)G510_EARLY_TOPRGU_VA;
+        if (!s_msdc0 && log_lba == (uint32_t)G510_FLASHINFO_FIRST_LBA) {
+            volatile uint8_t *msdc0 = (volatile uint8_t *)G510_EARLY_MSDC0_VA;
+            if (g510_bootlog_init(msdc0, version, PE_boot_args()) == 0) {
+                s_msdc0 = msdc0;
+            }
+        }
+    } else if (!s_msdc0) {
+        uint32_t log_lba = (uint32_t)G510_FLASHINFO_FIRST_LBA;
+        (void)PE_parse_boot_argn("mp_emmc_log_lba", &log_lba, sizeof(log_lba));
+        if (log_lba == (uint32_t)G510_FLASHINFO_FIRST_LBA) {
+            volatile uint8_t *msdc0 = (volatile uint8_t *)G510_EARLY_MSDC0_VA;
+            if (g510_bootlog_init(msdc0, version, PE_boot_args()) == 0) {
+                s_msdc0 = msdc0;
+            }
+        }
     }
     g510_xnu_bootlog_sync();
     const char *reason = s_last_panic_line[0] ? s_last_panic_line : "XNU panic";

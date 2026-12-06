@@ -113,8 +113,8 @@ import re, sys
 p_dbg, p_ldr = sys.argv[1], sys.argv[2]
 txt = open(p_dbg, "r", encoding="utf-8").read()
 rep = {
-    r"#define RAMOOPS_CONSOLE\s+0x[0-9a-fA-F]+ULL": "#define RAMOOPS_CONSOLE      0x47cd0000ULL",
-    r"#define RAMOOPS_PMSG\s+0x[0-9a-fA-F]+ULL":    "#define RAMOOPS_PMSG         0x47d10000ULL",
+    r"#define RAMOOPS_CONSOLE\s+0x[0-9a-fA-F]+ULL": "#define RAMOOPS_CONSOLE      0x47d1f000ULL",
+    r"#define RAMOOPS_PMSG\s+0x[0-9a-fA-F]+ULL":    "#define RAMOOPS_PMSG         0x47d60000ULL",
     r"#define LK_FB_BASE\s+0x[0-9a-fA-F]+ULL":      "#define LK_FB_BASE           0x7e250000ULL",
     r"#define LK_FB_SIZE\s+0x[0-9a-fA-F]+ULL":      "#define LK_FB_SIZE           0x00fb0000ULL",
     r"#define LK_FB_PITCH\s+[0-9]+u":               "#define LK_FB_PITCH          2944u",
