@@ -1,4 +1,4 @@
-name: Build ios-angelica (Loader, Tools & XNU)
+name: Build ios-g510 (Loader, g510-tool & XNU)
 
 on:
   push:
@@ -44,18 +44,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang lld llvm binutils-aarch64-linux-gnu python3
 
-      - name: Test & build Rust workspace (angelica-tool & angelica-hw)
+      - name: Test & build Rust workspace (g510-tool, g510-hw & angelica-tool)
         run: |
           cargo test --workspace
-          cargo build --release -p angelica-tool
-          ./target/release/angelica-tool hw-check device/xiaomi/angelica/hardware.toml
+          cargo build --release -p g510-tool -p angelica-tool
           mkdir -p out/artifacts
-          ./target/release/angelica-tool adt device/xiaomi/angelica/hardware.toml out/artifacts/angelica.adt.bin
-          cp ./target/release/angelica-tool out/artifacts/angelica-tool-linux-x86_64
+          ./target/release/g510-tool adt device/general/g510/hardware.toml out/artifacts/g510.adt.bin
+          ./target/release/g510-tool adt-check out/artifacts/g510.adt.bin
+          cp ./target/release/g510-tool out/artifacts/g510-tool-linux-x86_64
 
-      - name: Clone open-mapple/mapple_loader & build angelica-shim + mtkloader
+      - name: Clone open-mapple/mapple_loader & build g510-shim + mtkloader
         run: |
           git clone --depth 1 https://github.com/open-mapple/mapple_loader.git /tmp/mapple_loader
+          bash loader/build-g510-loader.sh /tmp/mapple_loader out/artifacts
           bash loader/build-angelica-loader.sh /tmp/mapple_loader out/artifacts
           sha256sum out/artifacts/* | tee out/artifacts/SHA256SUMS.loader
 
@@ -165,8 +166,8 @@ jobs:
           rsync -a --exclude='.git' work/open-mapple/kernel/mediatek/common/ "$DXB/xnu/"
           rsync -a work/open-mapple/kernel/mediatek/mt6781/iokit work/open-mapple/kernel/mediatek/mt6781/osfmk "$DXB/xnu/"
 
-          # Apply angelica / MT6765G (8x Cortex-A53 ARMv8.0-A, GICR 0x0c100000, 720x1600 stride=2944) adaptations
-          bash kernel/mediatek/mt6765/apply-angelica-xnu.sh "$DXB/xnu"
+          # Apply G510 / MT6765G (8x Cortex-A53 ARMv8.0-A, GICR 0x0c100000, FB 0x7e250000 stride=2944) adaptations
+          bash kernel/mediatek/mt6765/apply-g510-xnu.sh "$DXB/xnu"
           if [ "$PAGE_GRANULE" = "16K" ]; then
             export RC_NONARCH_CFLAGS="-ffile-prefix-map=$DXB=/openmapple -Wno-error -DANGELICA_FORCE_16K=1"
           else
@@ -230,7 +231,8 @@ jobs:
           name: angelica-xnu-kernel-and-payload
           path: |
             out/kernel/kernel
-            out/kernel/angelica.adt
+            out/kernel/g510.adt
             out/kernel/xnu.bin
+            out/kernel/xnup.bin
             out/kernel/SHA256SUMS.kernel
           if-no-files-found: error

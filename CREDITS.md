@@ -1,30 +1,33 @@
 # Credits & Upstream Licenses
 
-This port builds upon open-source work from the iOS-on-Android community. Every reused component retains its original license and copyright notice:
+This port builds upon open-source work from the iOS-on-Android and Rust ecosystems. Every reused or imported component retains its original license and copyright notice (pinned commit SHAs are recorded in [REFS.toml](REFS.toml)):
 
-1. **Open Mapple** (`open-mapple/manifest`, `open-mapple/xnu_kernel_mediatek_common`, `open-mapple/mapple_loader`, `open-mapple/xnu_device_realme_spaced`)
-   - **License:** MIT (`mapple_loader`, `manifest`, added MediaTek files) & Apple Public Source License 2.0 (`APPLE_LICENSE` for XNU `xnu-8796.141.3` modifications).
-   - **Used for:** MediaTek XNU base architecture, `mtkloader` (`lk-chain` dual-boot), `MT6631` Wi-Fi (`mt6631_wifi.c`, `mt6631_wlan.c`, `mt6631_wpa.c`), MediaTek Bluetooth (`mtk_bt.c`, `MappleBluetooth.cpp`), MediaTek AFE audio (`mtk_audio.c`), and PMIC drivers.
+1. **ios-angelica (`ssstelarix/ios-angelica`)**
+   - **License:** MIT.
+   - **Used for:** Direct parent fork for `MT6765G`: Open Mapple build/loader integration, 8-bit `MSDC0` PIO GPT/HFS+ bring-up, and ARMv8.0 LSE atomic emulation (`angelica_lse_emu.h`).
 
-2. **UniXNU-dandelion & NativeMsdc** (`licg89/UniXNU-dandelion`, `licg89/UniXNU-mt6765-common`, `mouseos/NativeMsdc`)
+2. **Open Mapple** (`open-mapple/manifest`, `open-mapple/xnu_kernel_mediatek_common`, `open-mapple/mapple_loader`, `open-mapple/mapple_splitboot`, `open-mapple/mapple_releases`)
+   - **License:** MIT (`mapple_loader`, `mapple_splitboot`, `manifest`, added MediaTek drivers) & Apple Public Source License 2.0 (`APPLE_LICENSE` for XNU `xnu-8796.141.3` modifications).
+   - **Used for:** MediaTek XNU base architecture, `mtkloader` (`lk-chain` dual-boot), SplitBoot non-destructive rootfs hosting, `MT6631` Wi-Fi (`mt6631_wifi.c`), MediaTek Bluetooth (`mtk_bt.c`), MediaTek AFE audio (`mtk_audio.c`, `mapple_audio.c`), and `musb-hdrc` USB link (`usb_link.c`).
+
+3. **OneiOS (`akshaynexus/OneiOS`)**
+   - **License:** MIT, Copyright (c) akshaynexus.
+   - **Used for:** Imported Cargo crates (`oneios-common`, `oneios-ksym`, `oneios-sym`, `oneios-log`, `oneios-ioslog`, `oneios-a64`, `oneios-image`, `oneios-ios`, `oneios-tweaks`, `oneios-phone`), `oneios-tool` CLI delegation in `tools/g510-tool`, and `AppleVideoToolboxParavirtualizationDriver` HEVC tile-session (`ests`/`epti`/`etil`/`ecti`) specification (`kernel/patches/oneios-hosted/codec/README.md`).
+
+4. **iOSPlus10 (`akshaynexus/iOSPlus10`)**
+   - **License:** MIT, Copyright (c) akshaynexus.
+   - **Used for:** `op10tool` CLI delegation in `tools/g510-tool` (`bootlog` decode, `ctl` over UDP 5141, `img2simg`/`simg2img`, `hfs-size`, `ipsw-get`, `im4p`), `0367-negroni-bootlog` 8-slot CRC-checked `NEGRBLOG` disk ring layout, and `0360-negroni-panic-usb` `kPEPanicDiagnosticsDone` polled USB panic-hold architecture.
+
+5. **UniXNU-dandelion & NativeMsdc** (`licg89/UniXNU-dandelion`, `mouseos/NativeMsdc`)
    - **License:** BSD-2-Clause-Patent (`mouseos/NativeMsdc`) & UniXNU board documentation.
-   - **Used for:** `MT6765` (`blossom` family) hardware discoveries: `11230000.mmc` eMMC host driver (`NativeMsdc`), `toprgu` (`0x10007000`) hardware reset sequence, eMMC sector crash logging concept, and `vm_compressor=2` 3–4 GB RAM tuning.
+   - **Used for:** `MT6765` (`blossom` family) `11230000.mmc` eMMC reference (`NativeMsdc`), `GopFramebuffer` legacy display notes, and Cortex-A53 `fairplayd` launchd timeout mitigation.
 
-3. **iOSPlus10 (`op10tool`)** (`akshaynexus/iOSPlus10`, `tools/op10tool`)
-   - **License:** MIT, Copyright (c) akshaynexus.
-   - **Used for:** Rust host CLI architecture and sparse image / IPSW / IM4P handling patterns in `tools/angelica-tool`.
-
-4. **OneiOS (`oneios-tool` & `codec`)** (`akshaynexus/OneiOS`, `tools/oneios-tool`, `runtime/bridges/encoder`, `kernel/patches/oneios-hosted/codec/README.md`)
-   - **License:** MIT, Copyright (c) akshaynexus.
-   - **Used for:** Unified Rust subcommand workspace layout, kernel/panic log tooling patterns, and `AppleVideoToolboxParavirtualizationDriver` HEVC snapshot (`white-widgets`) specification.
-
-5. **HakiOS, ios-sweet & ios-viva** (`oosexgang/hakios-xnu-kernel`, `dipa-studio/ios-sweet`, `Nik300/ios-viva`, `wyruzz/ios-SM-A037F`)
+6. **HakiOS, ios-sweet & ios-viva** (`oosexgang/hakios-xnu-kernel`, `dipa-studio/ios-sweet`, `Nik300/ios-viva`)
    - **License:** MIT (added driver/shim files) & APSL 2.0 (XNU modifications).
-   - **Used for:** `speaker_guard.c` (-20 dB speaker protection), XNU ARM64 mobile patches, and `MT6765` `720x1600` CPU `IOMobileFramebuffer` validation reference.
+   - **Used for:** `-20 dB` speaker protection (`speaker_guard`) and XNU ARM64 mobile patches.
 
-6. **Open Mapple release `spaced-1.0` prebuilt loader** (`open-mapple/mapple_releases`, `mtkloader.bin`)
-   - **License:** MIT, from `open-mapple/mapple_loader` (`mtk/loader/`, `LICENSE`, `NOTICE`).
-   - **Used for:** `lk-chain` format verification and the loader slot in `g510-tool boot-chain`. SHA-256 and provenance are in `docs/mtkloader.md`; the binary stays in git-ignored `backups/` and is never committed.
+7. **crates.io Rust Libraries**
+   - `clap` (MIT OR Apache-2.0), `flate2` (MIT OR Apache-2.0), `crc32fast` (MIT OR Apache-2.0), `sha1` / `sha2` (MIT OR Apache-2.0), `object` (MIT OR Apache-2.0), `addr2line` / `gimli` (MIT OR Apache-2.0), `plist` (MIT), `android-sparse` (MIT OR Apache-2.0), `ureq` (MIT OR Apache-2.0).
 
-7. **Linux Kernel & Mesa 3D** (Hardware Reference Only for GPL-2.0; MIT for Mesa)
-   - Linux `drivers/gpu/drm/imagination/`, FocalTech `fts_ts`, and MediaTek `mt6765` device trees are consulted strictly as hardware register/protocol specifications; no GPL code is copied into MIT/APSL kernel or Rust components. Mesa `src/imagination` is MIT-licensed.
+8. **Linux Kernel & Mesa 3D** (Hardware Specification Reference Only for GPL-2.0; MIT for Mesa)
+   - Linux `drivers/input/touchscreen/nt36523/`, `drivers/power/supply/cw2015_battery.c`, `drivers/gpu/drm/imagination/`, and MediaTek `mt6765` device trees are consulted strictly for hardware register offsets and wire packet formats; no GPL code is copied into MIT/APSL components. Mesa `src/imagination` is MIT-licensed.

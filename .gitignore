@@ -10,8 +10,9 @@ TRACKER_QUEUE.md
 /out/
 /build/
 
-# Local device backups, IPSWs & extracted vendor firmware (never commit proprietary blobs)
+# Local device backups, side-by-side reference clones, IPSWs & extracted vendor firmware
 /backups/
+/refs/
 /firmware-extracted/
 *.ipsw
 *.dmg

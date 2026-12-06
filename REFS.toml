@@ -1,0 +1,79 @@
+# Reference repositories and pinned commits for ios-g510 (General Mobile GM 21 Plus / G510)
+# Local clones live in git-ignored `refs/` side by side with this repository.
+
+[port]
+device_slug = "general-mobile-gm-21-plus"
+device_name = "General Mobile GM 21 Plus"
+model = "G510"
+soc = "MT6765G"
+gpu = "PowerVR GE8320"
+repo = "ervinnasiri-99/ios-g510"
+tracker_url = "https://hackios.appaiproxy.com/device/general-mobile-gm-21-plus"
+
+[references.ios-angelica]
+repo = "ssstelarix/ios-angelica"
+url = "https://github.com/ssstelarix/ios-angelica"
+branch = "main"
+commit = "ec431ca240a6408d91bd0c5bfa82c981043feff4"
+license = "MIT"
+relation = "fork-of"
+local_dir = "refs/ios-angelica"
+reused = "MT6765G Open Mapple fork skeleton, MSDC0 8-bit PIO GPT/HFS+ bring-up, ARMv8.0 LSE emulation header"
+
+[references.xnu_kernel_mediatek_common]
+repo = "open-mapple/xnu_kernel_mediatek_common"
+url = "https://github.com/open-mapple/xnu_kernel_mediatek_common"
+branch = "main"
+commit = "9b1d659fda5e5e723fc5f6e8f79e0d9b43161a2c"
+license = "APSL-2.0 AND MIT"
+relation = "uses"
+local_dir = "refs/xnu_kernel_mediatek_common"
+reused = "MediaTek XNU kernel base, bsd/dev/mt6631_wifi.c, mtk_bt.c, mtk_audio.c, mapple_audio.c, usb_link.c (musb-hdrc)"
+
+[references.mapple_loader]
+repo = "open-mapple/mapple_loader"
+url = "https://github.com/open-mapple/mapple_loader"
+branch = "main"
+commit = "c716e66bb5f742caed897a6b8751cd95e1b1fb00"
+license = "MIT"
+relation = "uses"
+local_dir = "refs/mapple_loader"
+reused = "mtkloader lk-chain ARM64 Image loader, fbdiag.c, mtkdbg.h, mtkspi.h, mtkpwrap.h"
+
+[references.mapple_splitboot]
+repo = "open-mapple/mapple_splitboot"
+url = "https://github.com/open-mapple/mapple_splitboot"
+branch = "main"
+commit = "e496a55a618218fa28209070ab38ee47bc3a62b7"
+license = "MIT"
+relation = "uses"
+local_dir = "refs/mapple_splitboot"
+reused = "Non-destructive dual-boot rootfs hosting inside Android userdata (mmcblk0p44)"
+
+[references.unixnu_dandelion]
+repo = "licg89/UniXNU-dandelion"
+url = "https://github.com/licg89/UniXNU-dandelion"
+branch = "main"
+commit = "de0c738dc8aabb1dd11ce6c6ff5c06009666fde9"
+license = "BSD-2-Clause-Patent"
+relation = "uses"
+local_dir = "refs/UniXNU-dandelion"
+reused = "MT6765 NativeMsdc, GopFramebuffer LegacyDisplay, fairplayd launchd timeout mitigation on Cortex-A53"
+
+[references.oneios]
+repo = "akshaynexus/OneiOS"
+url = "https://github.com/akshaynexus/OneiOS"
+branch = "main"
+commit = "a172c3081ff33b58392313561361d8b65831b4d4"
+license = "MIT"
+relation = "uses"
+reused = "Cargo library crates (oneios-common, oneios-ksym, oneios-sym, oneios-log, oneios-ioslog, oneios-a64, oneios-image, oneios-ios, oneios-tweaks, oneios-phone), oneios-tool CLI, AppleVideoToolboxParavirtualizationDriver HEVC tile-session spec"
+
+[references.iosplus10]
+repo = "akshaynexus/iOSPlus10"
+url = "https://github.com/akshaynexus/iOSPlus10"
+branch = "main"
+commit = "146e889430bab755329dde7104cc0fa002f44bfb"
+license = "MIT"
+relation = "uses"
+reused = "op10tool CLI (bootlog decode, ctl UDP 5141, img2simg/simg2img, hfs-size, ipsw-get, im4p), 0367-negroni-bootlog 8-slot disk ring design, 0360-negroni-panic-usb kPEPanicDiagnosticsDone polled USB panic loop"

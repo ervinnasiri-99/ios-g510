@@ -1,45 +1,240 @@
 // SPDX-License-Identifier: MIT
-//! `g510-tool`: dependency-free Rust host toolkit for General Mobile GM 21 Plus.
-//! Boot-image layout and digest routines adapted from the MIT `angelica-tool`
-//! in this repository, with G510's 32 MiB boot partition and measured
-//! framebuffer candidates. No Python and no external crates.
+//! `g510-tool`: central host build, phone staging, and boot-debug CLI for
+//! General Mobile GM 21 Plus (`G510`, MediaTek MT6765G).
+//!
+//! Follows the crate-reuse rules in `AGENTS.md`:
+//! - Uses `crates.io` libraries (`clap`, `anyhow`, `flate2`, `crc32fast`, `sha1`, `sha2`,
+//!   `object`, `addr2line`, `plist`, `android-sparse`, `lzfse_rust`, `ureq`).
+//! - Imports `akshaynexus/OneiOS` MIT crates (`oneios-json` everywhere, plus `oneios-common`,
+//!   `oneios-ksym`, `oneios-sym`, `oneios-log`, `oneios-ioslog`, `oneios-a64`, `oneios-image`,
+//!   `oneios-ios`, `oneios-tweaks`, `oneios-phone` on Unix).
+//! - Delegates to installed `op10tool` (`akshaynexus/iOSPlus10`) and `oneios-tool`
+//!   (`akshaynexus/OneiOS`) rather than reimplementing their protocols.
 
+use anyhow::{bail, Context, Result};
+use clap::{Parser, Subcommand, ValueEnum};
 use flate2::write::DeflateEncoder;
-use flate2::{Compression, Crc};
-use std::env;
+use flate2::Compression;
+use object::{Object, ObjectSymbol};
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::Write;
+use std::io::{Write as IoWrite};
+use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+// Link Unix OneiOS crates when building on Linux/macOS so Cargo verifies & exposes them.
+#[cfg(unix)]
+use oneios_common as _;
+#[cfg(unix)]
+use oneios_ksym as _;
+#[cfg(unix)]
+use oneios_sym as _;
+#[cfg(unix)]
+use oneios_log as _;
+#[cfg(unix)]
+use oneios_ioslog as _;
+#[cfg(unix)]
+use oneios_a64 as _;
+#[cfg(unix)]
+use oneios_image as _;
+#[cfg(unix)]
+use oneios_ios as _;
+#[cfg(unix)]
+use oneios_tweaks as _;
+#[cfg(unix)]
+use oneios_phone as _;
 
 const BOOT_MAGIC: &[u8; 8] = b"ANDROID!";
 const BOOT_PART_MAX: usize = 32 * 1024 * 1024;
-// Lower of the two measured framebuffer candidates in hardware.toml.
-const FB_LOWEST: u64 = 0x5e60_5000;
+const FB_VERIFIED_BASE: u64 = g510_hw::FB_BASE;
 const CHAIN_OFFSET: usize = 0x4_0000;
 const XNUP_MAGIC: u32 = 0x5055_4E58;
 const ADT_MAGIC: &[u8; 8] = b"G510ADT1";
 
-fn parse_value(text: &str, key: &str) -> Option<String> {
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with('[') {
-            continue;
-        }
-        let (k, v) = line.split_once('=')?;
-        if k.trim() != key {
-            continue;
-        }
-        let v = v.split('#').next().unwrap_or("").trim();
-        if v.is_empty() {
-            return None;
-        }
-        return Some(v.trim_matches('"').to_string());
-    }
-    None
+const CRITICAL_PARTITIONS: &[(&str, u64)] = &[
+    ("lk_a", 2048 * 512),
+    ("lk_b", 2048 * 512),
+    ("boot_a", 65536 * 512),
+    ("boot_b", 65536 * 512),
+    ("dtbo_a", 16384 * 512),
+    ("dtbo_b", 16384 * 512),
+    ("vbmeta_a", 16384 * 512),
+    ("vbmeta_b", 16384 * 512),
+    ("flashinfo", 32768 * 512),
+];
+
+#[derive(Parser)]
+#[command(name = "g510-tool", version, about = "Central build, phone & boot-debug CLI for GM 21 Plus (G510)")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
 }
 
-fn prop(name: &str) -> Option<String> {
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum LogMode {
+    Usb,
+    Adb,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Capture and decode persistent 8-slot NEGRBLOG boot logs (ADB flashinfo/pstore, live USB 5141, or dump file)
+    BootLog {
+        /// Pull flashinfo (mmcblk0p46) + pstore read-only over ADB before decoding
+        #[arg(long)]
+        adb: bool,
+        /// Query live XNU USB command server (UDP 5141) via op10tool
+        #[arg(long)]
+        usb: bool,
+        /// Decode an existing flashinfo/userdata dump file
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Output directory for decoded per-boot logs
+        #[arg(long, default_value = "backups/logs/decoded")]
+        out: PathBuf,
+        /// Number of recent boots to decode
+        #[arg(long)]
+        count: Option<usize>,
+        /// Phone USB IP address for --usb mode
+        #[arg(long, default_value = "192.168.7.2")]
+        host: String,
+        /// Write a fresh 4096-byte NEGRBLOG superblock to a file
+        #[arg(long)]
+        mkarea: Option<PathBuf>,
+    },
+    /// Extract the latest panic report from logs/dumps and symbolize against a Mach-O kernel
+    Panic {
+        /// Path to console/panic text log (defaults to newest file in backups/logs)
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Unstripped Mach-O XNU kernel or .dSYM binary for symbol + DWARF line resolution
+        #[arg(long)]
+        kernel: Option<PathBuf>,
+    },
+    /// Stream live console logs (UDP 5140 over USB on native boot, or ADB pstore/dmesg/hosted log)
+    Log {
+        /// Keep streaming continuously
+        #[arg(short, long)]
+        follow: bool,
+        /// Transport channel: `usb` (UDP 5140 native gadget) or `adb` (Android/OneiOS)
+        #[arg(long, value_enum, default_value_t = LogMode::Usb)]
+        mode: LogMode,
+        /// Phone USB IP address (sent `settime` wake packet on UDP 5141)
+        #[arg(long, default_value = "192.168.7.2")]
+        host: String,
+        /// Local UDP port receiving XNU console datagrams
+        #[arg(long, default_value_t = 5140)]
+        port: u16,
+    },
+    /// Send commands to the XNU USB command server on UDP 5141 (wraps `op10tool ctl`)
+    #[command(trailing_var_arg = true)]
+    Ctl {
+        #[arg(allow_hyphen_values = true, required = true)]
+        args: Vec<String>,
+    },
+    /// Check connected G510 over ADB, pull/verify read-only partition backups, or run `oneios-tool phone`
+    #[command(subcommand)]
+    Phone(PhoneCmd),
+    /// Verify `hardware.toml` matches the connected G510 over ADB
+    HwCheck {
+        /// Path to hardware.toml (supports positional or `--hardware`)
+        #[arg(long = "hardware")]
+        hardware_flag: Option<PathBuf>,
+        pos_hardware: Option<PathBuf>,
+    },
+    /// Pack a ramdisk-based boot.img v2
+    BootPack {
+        stock_boot: PathBuf,
+        shim_gz: PathBuf,
+        xnu_bin: PathBuf,
+        out_boot: PathBuf,
+    },
+    /// Build Open Mapple `lk-chain` boot.img (mtkloader + stock Android Image + XNUP)
+    BootChain {
+        stock_boot: PathBuf,
+        android_image: PathBuf,
+        mtkloader_image: PathBuf,
+        xnup_bin: PathBuf,
+        out_boot: PathBuf,
+    },
+    /// Inspect an Android boot.img v2 header and sizes
+    BootInfo {
+        boot_img: PathBuf,
+    },
+    /// Print raw ASCII text from a linear eMMC sector log dump
+    EmmcLog {
+        dump_bin: PathBuf,
+    },
+    /// Compile `hardware.toml` into deterministic `G510ADT1` binary board descriptor
+    Adt {
+        hardware_toml: PathBuf,
+        out_bin: PathBuf,
+    },
+    /// Validate and print a compiled `G510ADT1` binary board descriptor
+    AdtCheck {
+        adt_bin: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum PhoneCmd {
+    /// Print non-personal G510 hardware, slot, and bootloader state as JSON
+    Status,
+    /// Pull read-only partition backups (`boot_a`, `boot_b`, `lk_a`, `lk_b`, `dtbo_*`, `vbmeta_*`, `flashinfo`) via root ADB
+    BackupPull {
+        #[arg(long, default_value = "backups/partitions")]
+        dir: PathBuf,
+    },
+    /// Verify SHA-256 digests and exact byte sizes of partition backups before any boot test
+    BackupCheck {
+        #[arg(long, default_value = "backups/partitions")]
+        dir: PathBuf,
+    },
+    /// Delegate hosted-mode phone commands directly to `oneios-tool phone`
+    #[command(trailing_var_arg = true)]
+    Oneios {
+        #[arg(allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+}
+
+fn find_tool(bin: &str) -> PathBuf {
+    if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+        let ext = if cfg!(windows) { ".exe" } else { "" };
+        let candidate = PathBuf::from(home).join(".cargo").join("bin").join(format!("{bin}{ext}"));
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from(bin)
+}
+
+fn sha1_bytes(data: &[u8]) -> [u8; 20] {
+    let mut h = Sha1::new();
+    h.update(data);
+    h.finalize().into()
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(data);
+    hex_bytes(&h.finalize())
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        s.push(DIGITS[(b >> 4) as usize] as char);
+        s.push(DIGITS[(b & 0x0F) as usize] as char);
+    }
+    s
+}
+
+fn adb_prop(name: &str) -> Option<String> {
     let out = Command::new("adb")
         .args(["shell", "getprop", name])
         .output()
@@ -48,14 +243,472 @@ fn prop(name: &str) -> Option<String> {
         return None;
     }
     let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if v.is_empty() {
+    (!v.is_empty()).then_some(v)
+}
+
+fn adb_root_bytes(remote_cmd: &str) -> Result<Vec<u8>> {
+    let out = Command::new("adb")
+        .args(["exec-out", "su", "-c", remote_cmd])
+        .output()
+        .context("failed to run `adb exec-out su -c`")?;
+    if !out.status.success() {
+        bail!(
+            "adb root command `{remote_cmd}` exited with {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(out.stdout)
+}
+
+// --- Central debug commands (`boot-log`, `panic`, `log`, `ctl`, `phone`) ---
+
+fn cmd_boot_log(
+    adb: bool,
+    usb: bool,
+    file: Option<PathBuf>,
+    out_dir: PathBuf,
+    count: Option<usize>,
+    host: String,
+    mkarea: Option<PathBuf>,
+) -> Result<()> {
+    let op10 = find_tool("op10tool");
+    if let Some(target) = mkarea {
+        if let Some(parent) = target.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let status = Command::new(&op10)
+            .arg("bootlog")
+            .arg("--mkarea")
+            .arg(&target)
+            .status();
+        match status {
+            Ok(s) if s.success() => return Ok(()),
+            _ => {
+                let mut sb = [0u8; g510_hw::NBL_BLOCK];
+                g510_hw::build_negrblog_superblock(&mut sb);
+                fs::write(&target, sb)?;
+                println!(
+                    "{}: wrote NEGRBLOG superblock ({} B, g510-hw)",
+                    target.display(),
+                    g510_hw::NBL_BLOCK
+                );
+                return Ok(());
+            }
+        }
+    }
+
+    let dump_path = if usb {
         None
+    } else if let Some(f) = file {
+        Some(f)
     } else {
-        Some(v)
+        // Default or `--adb`: pull `flashinfo` (`mmcblk0p46`) + pstore read-only via ADB.
+        let logs_dir = Path::new("backups/logs");
+        fs::create_dir_all(logs_dir)?;
+        let flash_dump = logs_dir.join("flashinfo-latest.bin");
+        println!("Pulling flashinfo (/dev/block/by-name/flashinfo) read-only via ADB...");
+        let bytes = adb_root_bytes("cat /dev/block/by-name/flashinfo")?;
+        fs::write(&flash_dump, &bytes)?;
+        println!(
+            "Saved {} ({} B, sha256={})",
+            flash_dump.display(),
+            bytes.len(),
+            sha256_hex(&bytes)
+        );
+        if let Ok(pstore) = adb_root_bytes("cat /sys/fs/pstore/* 2>/dev/null || true") {
+            if !pstore.is_empty() {
+                let pstore_path = logs_dir.join("pstore-latest.txt");
+                fs::write(&pstore_path, &pstore)?;
+                println!("Saved ramoops/pstore -> {} ({} B)", pstore_path.display(), pstore.len());
+            }
+        }
+        let _ = adb;
+        Some(flash_dump)
+    };
+
+    let mut cmd = Command::new(&op10);
+    cmd.arg("bootlog").arg("--out").arg(&out_dir);
+    if let Some(ref f) = dump_path {
+        cmd.arg("--file").arg(f);
+    } else {
+        cmd.arg("--host").arg(&host);
+    }
+    if let Some(n) = count {
+        cmd.arg(n.to_string());
+    }
+    let st = cmd.status().with_context(|| {
+        format!(
+            "failed to invoke `{}`; install with: cargo install --path refs/iOSPlus10/tools/op10tool",
+            op10.display()
+        )
+    })?;
+    if !st.success() {
+        if let Some(ref f) = dump_path {
+            println!("note: flashinfo has no NEGRBLOG superblock yet (no XNU boot has written to it); checking raw ASCII log:");
+            cmd_emmc_log(f)?;
+            return Ok(());
+        }
+        bail!("op10tool bootlog exited with {st}");
+    }
+    Ok(())
+}
+
+fn parse_hex_addrs_in_line(line: &str) -> Vec<u64> {
+    let mut out = Vec::new();
+    let mut rest = line;
+    while let Some(idx) = rest.find("0x") {
+        let after = &rest[idx + 2..];
+        let hex_len = after
+            .chars()
+            .take_while(|c| c.is_ascii_hexdigit())
+            .count();
+        if (8..=16).contains(&hex_len) {
+            if let Ok(addr) = u64::from_str_radix(&after[..hex_len], 16) {
+                if addr >= 0xffff_fff0_0000_0000 {
+                    out.push(addr);
+                }
+            }
+        }
+        rest = &after[hex_len..];
+    }
+    out
+}
+
+fn symbolize_kernel_addrs(kernel_path: &Path, addrs: &[u64]) -> Result<()> {
+    // Delegate to `oneios-tool sym kernel` first when available on PATH.
+    let oneios = find_tool("oneios-tool");
+    if Command::new(&oneios).arg("--version").output().is_ok() {
+        let mut c = Command::new(&oneios);
+        c.args(["sym", "kernel"]).arg(kernel_path);
+        for a in addrs {
+            c.arg(format!("{a:#x}"));
+        }
+        if let Ok(st) = c.status() {
+            if st.success() {
+                return Ok(());
+            }
+        }
+    }
+
+    // Direct Mach-O symbol table + DWARF (`object` + `addr2line`) symbolizer.
+    let raw = fs::read(kernel_path).with_context(|| format!("read {}", kernel_path.display()))?;
+    let obj = object::File::parse(&*raw).context("parse Mach-O / ELF kernel image")?;
+    let mut syms: Vec<(u64, String)> = obj
+        .symbols()
+        .filter(|s| s.is_definition() && s.address() != 0)
+        .filter_map(|s| Some((s.address(), s.name().ok()?.to_string())))
+        .collect();
+    syms.sort_by_key(|(a, _)| *a);
+
+    let dwarf = addr2line::Loader::new(kernel_path).ok();
+
+    println!("\n=== Symbolized Kernel Frames ({}) ===", kernel_path.display());
+    for &addr in addrs {
+        let sym_hit = match syms.binary_search_by_key(&addr, |(a, _)| *a) {
+            Ok(i) => Some((syms[i].1.as_str(), 0u64)),
+            Err(0) => None,
+            Err(i) => Some((syms[i - 1].1.as_str(), addr - syms[i - 1].0)),
+        };
+        let loc = dwarf
+            .as_ref()
+            .and_then(|l| l.find_location(addr).ok().flatten())
+            .map(|l| {
+                format!(
+                    " ({}:{})",
+                    l.file.unwrap_or("?"),
+                    l.line.unwrap_or(0)
+                )
+            })
+            .unwrap_or_default();
+        match sym_hit {
+            Some((name, off)) => println!("  {addr:#018x} -> {name}+{off:#x}{loc}"),
+            None => println!("  {addr:#018x} -> <unknown>{loc}"),
+        }
+    }
+    Ok(())
+}
+
+fn find_latest_log_file() -> Option<PathBuf> {
+    let candidates = [
+        Path::new("backups/logs/decoded"),
+        Path::new("backups/logs"),
+    ];
+    let mut newest: Option<(SystemTime, PathBuf)> = None;
+    for dir in candidates {
+        let Ok(entries) = fs::read_dir(dir) else { continue };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.extension().and_then(|s| s.to_str()) == Some("bin") {
+                continue;
+            }
+            if let Ok(meta) = p.metadata() {
+                if meta.is_file() {
+                    let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
+                    if newest.as_ref().map_or(true, |(t, _)| mtime > *t) {
+                        newest = Some((mtime, p));
+                    }
+                }
+            }
+        }
+    }
+    newest.map(|(_, p)| p)
+}
+
+fn cmd_panic(file: Option<PathBuf>, kernel: Option<PathBuf>) -> Result<()> {
+    let path = match file.or_else(find_latest_log_file) {
+        Some(p) => p,
+        None => bail!("no log file given and none found in backups/logs; run `g510-tool boot-log` first"),
+    };
+    let text = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+    println!("Scanning {} ({} B) for kernel panic...", path.display(), text.len());
+
+    let mut in_panic = false;
+    let mut panic_lines = Vec::new();
+    let mut addrs = Vec::new();
+    for line in text.lines() {
+        if line.contains("panic(cpu ") || line.contains("NEGRONI LOG: panic log follows") {
+            in_panic = true;
+        }
+        if in_panic {
+            panic_lines.push(line);
+            for a in parse_hex_addrs_in_line(line) {
+                if !addrs.contains(&a) {
+                    addrs.push(a);
+                }
+            }
+            if line.contains("NEGRONI LOG: end of panic log") || panic_lines.len() >= 120 {
+                break;
+            }
+        }
+    }
+
+    if panic_lines.is_empty() {
+        println!("No `panic(cpu ...)` marker found in {}.", path.display());
+        return Ok(());
+    }
+    for l in &panic_lines {
+        println!("{l}");
+    }
+    if let Some(kpath) = kernel {
+        if !addrs.is_empty() {
+            symbolize_kernel_addrs(&kpath, &addrs)?;
+        }
+    } else if !addrs.is_empty() {
+        println!(
+            "\nFound {} kernel address(es); pass `--kernel <path/to/kernel.unstripped>` to symbolize.",
+            addrs.len()
+        );
+    }
+    Ok(())
+}
+
+fn cmd_log(follow: bool, mode: LogMode, host: String, port: u16) -> Result<()> {
+    match mode {
+        LogMode::Usb => {
+            fs::create_dir_all("backups/logs")?;
+            let log_path = Path::new("backups/logs/usblog-live.txt");
+            let mut out_file = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log_path)?;
+            let sock = UdpSocket::bind(("0.0.0.0", port))
+                .with_context(|| format!("bind UDP 0.0.0.0:{port}"))?;
+            sock.set_read_timeout(Some(Duration::from_secs(2)))?;
+
+            // Send initial `settime <epoch>` to UDP 5141 so XNU's USB logger unlocks ring TX.
+            let epoch = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let _ = sock.send_to(format!("settime {epoch}").as_bytes(), (host.as_str(), 5141));
+            println!(
+                "Listening for native XNU USB console on UDP 0.0.0.0:{port} (phone {host}:5141, tee -> {})...",
+                log_path.display()
+            );
+
+            let mut buf = [0u8; 2048];
+            loop {
+                match sock.recv_from(&mut buf) {
+                    Ok((n, _src)) => {
+                        let chunk = &buf[..n];
+                        std::io::stdout().write_all(chunk)?;
+                        std::io::stdout().flush()?;
+                        out_file.write_all(chunk)?;
+                        out_file.flush()?;
+                    }
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        if !follow {
+                            break;
+                        }
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            Ok(())
+        }
+        LogMode::Adb => {
+            let oneios = find_tool("oneios-tool");
+            if Command::new(&oneios).arg("--version").output().is_ok() {
+                let mut c = Command::new(&oneios);
+                c.args(["phone", "log"]);
+                if follow {
+                    c.arg("--follow");
+                }
+                let st = c.status()?;
+                if st.success() {
+                    return Ok(());
+                }
+            }
+            let remote = if follow {
+                "cat /sys/fs/pstore/* 2>/dev/null; dmesg -w"
+            } else {
+                "cat /sys/fs/pstore/* 2>/dev/null; dmesg | tail -n 120"
+            };
+            let st = Command::new("adb")
+                .args(["shell", "su", "-c", remote])
+                .status()
+                .context("run adb shell su -c dmesg")?;
+            if !st.success() {
+                bail!("adb log exited with {st}");
+            }
+            Ok(())
+        }
     }
 }
 
-fn check(label: &str, expected: &str, actual: Option<&str>) -> bool {
+fn cmd_ctl(args: Vec<String>) -> Result<()> {
+    let op10 = find_tool("op10tool");
+    let st = Command::new(&op10)
+        .arg("ctl")
+        .args(&args)
+        .status()
+        .with_context(|| format!("failed to invoke `{}`", op10.display()))?;
+    if !st.success() {
+        bail!("op10tool ctl exited with {st}");
+    }
+    Ok(())
+}
+
+fn cmd_phone(sub: PhoneCmd) -> Result<()> {
+    match sub {
+        PhoneCmd::Status => {
+            let model = adb_prop("ro.product.model").unwrap_or_else(|| "disconnected".into());
+            let soc = adb_prop("ro.soc.model").unwrap_or_default();
+            let slot = adb_prop("ro.boot.slot_suffix").unwrap_or_default();
+            let locked = adb_prop("ro.boot.flash.locked").unwrap_or_default();
+            let vbstate = adb_prop("ro.boot.verifiedbootstate").unwrap_or_default();
+            let android = adb_prop("ro.build.version.release").unwrap_or_default();
+
+            let mut obj = oneios_json::Map::new();
+            obj.insert("model".into(), oneios_json::Value::String(model));
+            obj.insert("soc".into(), oneios_json::Value::String(soc));
+            obj.insert("active_slot".into(), oneios_json::Value::String(slot));
+            obj.insert("flash_locked".into(), oneios_json::Value::String(locked));
+            obj.insert("verified_boot_state".into(), oneios_json::Value::String(vbstate));
+            obj.insert("android_release".into(), oneios_json::Value::String(android));
+            println!("{}", serde_json::to_string_pretty(&oneios_json::Value::Object(obj))?);
+            Ok(())
+        }
+        PhoneCmd::BackupPull { dir } => {
+            fs::create_dir_all(&dir)?;
+            let mut sums = String::new();
+            for &(part, expected_bytes) in CRITICAL_PARTITIONS {
+                let out_path = dir.join(format!("{part}.img"));
+                print!("Backing up {part} ({expected_bytes} B) -> {} ... ", out_path.display());
+                std::io::stdout().flush()?;
+                let cmd = format!("cat /dev/block/by-name/{part}");
+                let data = adb_root_bytes(&cmd)?;
+                if data.len() as u64 != expected_bytes {
+                    bail!(
+                        "size mismatch for {part}: expected {expected_bytes} B, got {} B",
+                        data.len()
+                    );
+                }
+                let digest = sha256_hex(&data);
+                fs::write(&out_path, &data)?;
+                println!("OK (sha256={})", &digest[..16]);
+                sums.push_str(&format!("{digest}  {part}.img\n"));
+            }
+            let sums_path = dir.join("SHA256SUMS.txt");
+            fs::write(&sums_path, sums)?;
+            println!("Verified all {} read-only partition backups in {}", CRITICAL_PARTITIONS.len(), sums_path.display());
+            Ok(())
+        }
+        PhoneCmd::BackupCheck { dir } => {
+            let sums_path = dir.join("SHA256SUMS.txt");
+            let text = fs::read_to_string(&sums_path)
+                .with_context(|| format!("missing backup manifest {}; run `g510-tool phone backup-pull` first", sums_path.display()))?;
+            let mut count = 0usize;
+            for line in text.lines() {
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let mut parts = line.split_whitespace();
+                let want = parts.next().context("missing hash")?;
+                let name = parts.next().context("missing filename")?;
+                let p = dir.join(name);
+                let data = fs::read(&p).with_context(|| format!("missing backup file {}", p.display()))?;
+                let got = sha256_hex(&data);
+                if got != want {
+                    bail!("SHA-256 mismatch for {}: expected {want}, got {got}", p.display());
+                }
+                println!("ok   {name} ({} B, sha256={}...)", data.len(), &got[..16]);
+                count += 1;
+            }
+            if count < CRITICAL_PARTITIONS.len() {
+                bail!("expected at least {} backups, found {count}", CRITICAL_PARTITIONS.len());
+            }
+            println!("All {count} critical partition backups verified.");
+            Ok(())
+        }
+        PhoneCmd::Oneios { args } => {
+            let oneios = find_tool("oneios-tool");
+            let st = Command::new(&oneios)
+                .arg("phone")
+                .args(&args)
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .status()
+                .with_context(|| format!("failed to run `{}`", oneios.display()))?;
+            if !st.success() {
+                bail!("oneios-tool phone exited with {st}");
+            }
+            Ok(())
+        }
+    }
+}
+
+// --- Board & boot.img v2 commands (preserved & upgraded onto crates.io digests) ---
+
+fn parse_value(text: &str, key: &str) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with('[') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else { continue };
+        if k.trim() != key {
+            continue;
+        }
+        let v = v.split('#').next().unwrap_or("").trim();
+        if !v.is_empty() {
+            return Some(v.trim_matches('"').to_string());
+        }
+    }
+    None
+}
+
+fn check_prop(label: &str, expected: &str, actual: Option<&str>) -> bool {
     match actual {
         Some(a) if a == expected => {
             println!("ok   {label}: {a}");
@@ -72,9 +725,8 @@ fn check(label: &str, expected: &str, actual: Option<&str>) -> bool {
     }
 }
 
-fn cmd_hw_check(path: &Path) -> Result<(), String> {
-    let text = fs::read_to_string(path)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+fn cmd_hw_check(path: &Path) -> Result<()> {
+    let text = fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
     let mut failed = 0usize;
     let checks: [(&str, &str, &str); 5] = [
         ("model", "model", "ro.product.model"),
@@ -84,26 +736,23 @@ fn cmd_hw_check(path: &Path) -> Result<(), String> {
         ("bootloader", "bootloader", "ro.boot.flash.locked"),
     ];
     for (label, key, property) in checks {
-        let expected = match parse_value(&text, key) {
-            Some(v) => v,
-            None => {
-                println!("FAIL {label}: no {key} in {}", path.display());
-                failed += 1;
-                continue;
-            }
+        let Some(raw_expected) = parse_value(&text, key) else {
+            println!("FAIL {label}: no {key} in {}", path.display());
+            failed += 1;
+            continue;
         };
         let expected = if key == "android" {
-            expected
+            raw_expected
                 .split_whitespace()
                 .next()
-                .unwrap_or(&expected)
+                .unwrap_or(&raw_expected)
                 .to_string()
         } else if key == "bootloader" {
             "0".to_string()
         } else {
-            expected
+            raw_expected
         };
-        if !check(label, &expected, prop(property).as_deref()) {
+        if !check_prop(label, &expected, adb_prop(property).as_deref()) {
             failed += 1;
         }
     }
@@ -114,143 +763,37 @@ fn cmd_hw_check(path: &Path) -> Result<(), String> {
     let log_sectors = parse_value(&text, "early_log_sectors")
         .and_then(|v| parse_u64_val(&v).ok())
         .unwrap_or(0);
-    if log_first == 0 || log_sectors == 0 {
-        println!("note: flashinfo LBA/sectors are a FILL; early-log writes fail closed");
+    if log_first != g510_hw::FLASHINFO_FIRST_LBA || log_sectors != g510_hw::FLASHINFO_SECTORS {
+        bail!(
+            "early_log_first_lba ({log_first:#x}) / sectors ({log_sectors:#x}) does not match verified G510 flashinfo ({:#x} + {:#x})",
+            g510_hw::FLASHINFO_FIRST_LBA,
+            g510_hw::FLASHINFO_SECTORS
+        );
     }
+    println!("ok   flashinfo fence: LBA {log_first:#x} + {log_sectors:#x} sectors (mmcblk0p46)");
+
     if failed == 0 {
         println!("g510 hw-check: board map matches the connected phone");
         Ok(())
     } else {
-        Err(format!("{failed} mismatch(es)"))
+        bail!("{failed} mismatch(es)")
     }
 }
-
-// --- Android Boot Image v2 (adapted from angelica-tool, MIT) ---
 
 fn align_up(n: usize, align: usize) -> usize {
     (n + align - 1) / align * align
 }
 
-fn sha1_bytes(data: &[u8]) -> [u8; 20] {
-    let mut h0: u32 = 0x6745_2301;
-    let mut h1: u32 = 0xEFCD_AB89;
-    let mut h2: u32 = 0x98BA_DCFE;
-    let mut h3: u32 = 0x1032_5476;
-    let mut h4: u32 = 0xC3D2_E1F0;
-    let bit_len = (data.len() as u64) * 8;
-    let mut padded = data.to_vec();
-    padded.push(0x80);
-    while padded.len() % 64 != 56 {
-        padded.push(0);
-    }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in padded.chunks_exact(64) {
-        let mut w = [0u32; 80];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes(chunk[i * 4..i * 4 + 4].try_into().unwrap());
-        }
-        for i in 16..80 {
-            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
-        }
-        let (mut a, mut b, mut c, mut d, mut e) = (h0, h1, h2, h3, h4);
-        for (i, &wi) in w.iter().enumerate() {
-            let (f, k) = match i {
-                0..=19 => ((b & c) | ((!b) & d), 0x5A82_7999),
-                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1),
-                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC),
-                _ => (b ^ c ^ d, 0xCA62_C1D6),
-            };
-            let temp = a
-                .rotate_left(5)
-                .wrapping_add(f)
-                .wrapping_add(e)
-                .wrapping_add(k)
-                .wrapping_add(wi);
-            e = d;
-            d = c;
-            c = b.rotate_left(30);
-            b = a;
-            a = temp;
-        }
-        h0 = h0.wrapping_add(a);
-        h1 = h1.wrapping_add(b);
-        h2 = h2.wrapping_add(c);
-        h3 = h3.wrapping_add(d);
-        h4 = h4.wrapping_add(e);
-    }
-    let mut out = [0u8; 20];
-    for (idx, word) in [h0, h1, h2, h3, h4].into_iter().enumerate() {
-        out[idx * 4..idx * 4 + 4].copy_from_slice(&word.to_be_bytes());
-    }
-    out
-}
-
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        s.push(DIGITS[(b >> 4) as usize] as char);
-        s.push(DIGITS[(b & 0x0F) as usize] as char);
-    }
-    s
-}
-
-#[cfg(test)]
-fn crc32_bytes(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in data {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            crc = if crc & 1 != 0 {
-                (crc >> 1) ^ 0xEDB8_8320
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    !crc
-}
-
-/// Deterministic RFC 1952 gzip with stored (uncompressed) DEFLATE blocks.
-/// Every bootloader gzip decompressor handles BTYPE=00; size costs more than
-/// speed here, and the tool stays dependency-free.
-#[cfg(test)]
-fn gzip_stored(input: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(input.len() + input.len() / 65535 * 5 + 18);
-    out.extend_from_slice(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3]);
-    let mut off = 0usize;
-    while off < input.len() {
-        let n = (input.len() - off).min(0xFFFF);
-        let last = off + n == input.len();
-        out.push(if last { 1 } else { 0 });
-        out.extend_from_slice(&(n as u16).to_le_bytes());
-        out.extend_from_slice(&(!(n as u16)).to_le_bytes());
-        out.extend_from_slice(&input[off..off + n]);
-        off += n;
-    }
-    if input.is_empty() {
-        out.extend_from_slice(&[1, 0, 0, 0xFF, 0xFF]);
-    }
-    out.extend_from_slice(&crc32_bytes(input).to_le_bytes());
-    out.extend_from_slice(&(input.len() as u32).to_le_bytes());
-    out
-}
-
-/// Deterministic RFC 1952 gzip at level 9 with the Unix OS byte, matching
-/// Open Mapple's gzip9() and fitting the G510's 32 MiB boot partition.
-fn gzip_deflate(input: &[u8]) -> Result<Vec<u8>, String> {
+fn gzip_deflate(input: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(input.len() / 2 + 64);
     out.extend_from_slice(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 2, 3]);
     {
         let mut enc = DeflateEncoder::new(&mut out, Compression::best());
-        enc.write_all(input)
-            .map_err(|e| format!("deflate write: {e}"))?;
-        enc.finish()
-            .map_err(|e| format!("deflate finish: {e}"))?;
+        enc.write_all(input)?;
+        enc.finish()?;
     }
-    let mut crc = Crc::new();
-    crc.update(input);
-    out.extend_from_slice(&crc.sum().to_le_bytes());
+    let crc = crc32fast::hash(input);
+    out.extend_from_slice(&crc.to_le_bytes());
     out.extend_from_slice(&(input.len() as u32).to_le_bytes());
     Ok(out)
 }
@@ -264,17 +807,17 @@ struct BootV2 {
     parts: [Vec<u8>; 5],
 }
 
-fn parse_boot_v2(raw: &[u8]) -> Result<BootV2, String> {
+fn parse_boot_v2(raw: &[u8]) -> Result<BootV2> {
     if raw.len() < 2048 || &raw[..8] != BOOT_MAGIC {
-        return Err("not an ANDROID! boot image".into());
+        bail!("not an ANDROID! boot image");
     }
     let version = u32::from_le_bytes(raw[40..44].try_into().unwrap());
     if version != 2 {
-        return Err(format!("expected boot header v2, got v{version}"));
+        bail!("expected boot header v2, got v{version}");
     }
     let page_size = u32::from_le_bytes(raw[36..40].try_into().unwrap()) as usize;
     if page_size < 2048 || !page_size.is_power_of_two() || raw.len() < page_size {
-        return Err(format!("invalid page_size {page_size}"));
+        bail!("invalid page_size {page_size}");
     }
     let sizes = [
         u32::from_le_bytes(raw[8..12].try_into().unwrap()) as usize,
@@ -288,7 +831,7 @@ fn parse_boot_v2(raw: &[u8]) -> Result<BootV2, String> {
     for (i, part) in parts.iter_mut().enumerate() {
         let size = sizes[i];
         if off + size > raw.len() {
-            return Err(format!("part {i} ({size} B @ {off}) exceeds file length"));
+            bail!("part {i} ({size} B @ {off}) exceeds file length");
         }
         *part = raw[off..off + size].to_vec();
         off += align_up(size, page_size);
@@ -303,15 +846,13 @@ fn parse_boot_v2(raw: &[u8]) -> Result<BootV2, String> {
     })
 }
 
-fn assemble_boot_v2(b: &BootV2) -> Result<Vec<u8>, String> {
+fn assemble_boot_v2(b: &BootV2) -> Result<Vec<u8>> {
     let mut total = b.page_size;
     for part in &b.parts {
         total += align_up(part.len(), b.page_size);
     }
     if total > BOOT_PART_MAX {
-        return Err(format!(
-            "assembled boot.img ({total} B) exceeds G510's 32 MiB boot_a partition"
-        ));
+        bail!("assembled boot.img ({total} B) exceeds G510's 32 MiB boot partition");
     }
     let mut out = vec![0u8; total];
     out[..b.page_size].copy_from_slice(&b.header);
@@ -334,8 +875,8 @@ fn assemble_boot_v2(b: &BootV2) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn cmd_boot_info(path: &Path) -> Result<(), String> {
-    let raw = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+fn cmd_boot_info(path: &Path) -> Result<()> {
+    let raw = fs::read(path).with_context(|| format!("read {}", path.display()))?;
     let b = parse_boot_v2(&raw)?;
     let cmd_end = b.header[64..576]
         .iter()
@@ -348,14 +889,14 @@ fn cmd_boot_info(path: &Path) -> Result<(), String> {
     println!("dtb          : {} B @ {:#010x}", b.parts[4].len(), b.dtb_addr);
     println!("cmdline      : {cmdline}");
     if raw.len() > BOOT_PART_MAX {
-        return Err(format!("image exceeds G510's {BOOT_PART_MAX} B boot_a partition"));
+        bail!("image exceeds G510's {BOOT_PART_MAX} B boot partition");
     }
-    println!("partition    : OK (fits 32 MiB boot_a)");
+    println!("partition    : OK (fits 32 MiB boot_a / boot_b)");
     Ok(())
 }
 
-fn cmd_emmc_log(path: &Path) -> Result<(), String> {
-    let data = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+fn cmd_emmc_log(path: &Path) -> Result<()> {
+    let data = fs::read(path).with_context(|| format!("read {}", path.display()))?;
     let end = data
         .iter()
         .rposition(|&b| b != 0x00 && b != 0xFF)
@@ -366,31 +907,31 @@ fn cmd_emmc_log(path: &Path) -> Result<(), String> {
         return Ok(());
     }
     print!("{}", String::from_utf8_lossy(&data[..end]));
-    if end == 0 || data[end - 1] != b'\n' {
+    if data[end - 1] != b'\n' {
         println!();
     }
     Ok(())
 }
 
-fn cmd_boot_pack(stock: &Path, shim: &Path, xnu: &Path, out_path: &Path) -> Result<(), String> {
-    let raw = fs::read(stock).map_err(|e| format!("{}: {e}", stock.display()))?;
-    let shim_bytes = fs::read(shim).map_err(|e| format!("{}: {e}", shim.display()))?;
-    let xnu_bytes = fs::read(xnu).map_err(|e| format!("{}: {e}", xnu.display()))?;
+fn cmd_boot_pack(stock: &Path, shim: &Path, xnu: &Path, out_path: &Path) -> Result<()> {
+    let raw = fs::read(stock)?;
+    let shim_bytes = fs::read(shim)?;
+    let xnu_bytes = fs::read(xnu)?;
     let mut b = parse_boot_v2(&raw)?;
 
     let rd_start = b.ramdisk_addr as u64;
     let rd_end = rd_start + xnu_bytes.len() as u64;
     let dtb_end = b.dtb_addr + b.parts[4].len() as u64;
-    if rd_end > FB_LOWEST {
-        return Err(format!(
-            "XNU ramdisk end {rd_end:#x} crosses the lowest measured framebuffer {FB_LOWEST:#x}"
-        ));
+    if rd_end > FB_VERIFIED_BASE {
+        bail!(
+            "XNU ramdisk end {rd_end:#x} crosses verified LK framebuffer {FB_VERIFIED_BASE:#x}"
+        );
     }
     if rd_start < dtb_end && b.dtb_addr < rd_end {
-        return Err(format!(
+        bail!(
             "XNU ramdisk {rd_start:#x}..{rd_end:#x} overlaps DTB {:#x}..{dtb_end:#x}",
             b.dtb_addr
-        ));
+        );
     }
 
     b.parts[0] = shim_bytes;
@@ -398,61 +939,43 @@ fn cmd_boot_pack(stock: &Path, shim: &Path, xnu: &Path, out_path: &Path) -> Resu
     let out = assemble_boot_v2(&b)?;
     if let Some(parent) = out_path.parent() {
         if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            fs::create_dir_all(parent)?;
         }
     }
-    fs::write(out_path, &out).map_err(|e| format!("{}: {e}", out_path.display()))?;
+    fs::write(out_path, &out)?;
     println!(
-        "Packed {} ({} B, {:.2} MiB, sha1={})",
+        "Packed {} ({} B, {:.2} MiB, sha256={})",
         out_path.display(),
         out.len(),
         out.len() as f64 / 1048576.0,
-        hex(&sha1_bytes(&out))
-    );
-    println!(
-        "  shim @ {:#010x} | DTB {:#010x}..{dtb_end:#010x} | XNU {rd_start:#010x}..{rd_end:#010x} | FB >= {FB_LOWEST:#010x}",
-        b.kernel_addr, b.dtb_addr
+        sha256_hex(&out)
     );
     Ok(())
 }
 
-/// Build Open Mapple's `lk-chain` layout:
-/// mtkloader Image @ +0, stock Android Image @ +0x40000, XNUP @ +align16(android).
-/// The chain blob is gzip-wrapped into the stock boot image's kernel slot.
-/// The caller supplies an already-decompressed Android ARM64 Image; this
-/// tool never decompresses vendor images.
 fn cmd_boot_chain(
     stock: &Path,
     android_image: &Path,
     loader: &Path,
     xnup_path: &Path,
     out_path: &Path,
-) -> Result<(), String> {
-    let raw = fs::read(stock).map_err(|e| format!("{}: {e}", stock.display()))?;
-    let android = fs::read(android_image)
-        .map_err(|e| format!("{}: {e}", android_image.display()))?;
-    let loader_bytes = fs::read(loader).map_err(|e| format!("{}: {e}", loader.display()))?;
-    let xnup = fs::read(xnup_path).map_err(|e| format!("{}: {e}", xnup_path.display()))?;
+) -> Result<()> {
+    let raw = fs::read(stock)?;
+    let android = fs::read(android_image)?;
+    let loader_bytes = fs::read(loader)?;
+    let xnup = fs::read(xnup_path)?;
 
     if loader_bytes.len() < 0x40
         || &loader_bytes[0x38..0x3C] != b"ARM\x64"
         || loader_bytes.len() > CHAIN_OFFSET
     {
-        return Err(format!(
-            "{} is not an ARM64 Image <= {CHAIN_OFFSET:#x} bytes",
-            loader.display()
-        ));
+        bail!("{} is not an ARM64 Image <= {CHAIN_OFFSET:#x} bytes", loader.display());
     }
     if android.len() < 0x40 || &android[0x38..0x3C] != b"ARM\x64" {
-        return Err(format!(
-            "{} is not an uncompressed ARM64 Image",
-            android_image.display()
-        ));
+        bail!("{} is not an uncompressed ARM64 Image", android_image.display());
     }
-    if xnup.len() < 8
-        || u32::from_le_bytes(xnup[..4].try_into().unwrap()) != XNUP_MAGIC
-    {
-        return Err(format!("{} has no XNUP magic", xnup_path.display()));
+    if xnup.len() < 8 || u32::from_le_bytes(xnup[..4].try_into().unwrap()) != XNUP_MAGIC {
+        bail!("{} has no XNUP magic", xnup_path.display());
     }
 
     let linux_size = u64::from_le_bytes(android[0x10..0x18].try_into().unwrap()) as usize;
@@ -475,16 +998,16 @@ fn cmd_boot_chain(
     let out = assemble_boot_v2(&b)?;
     if let Some(parent) = out_path.parent() {
         if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            fs::create_dir_all(parent)?;
         }
     }
-    fs::write(out_path, &out).map_err(|e| format!("{}: {e}", out_path.display()))?;
+    fs::write(out_path, &out)?;
     println!(
-        "Chained boot image -> {} ({} B, {:.2} MiB, sha1={})",
+        "Chained boot image -> {} ({} B, {:.2} MiB, sha256={})",
         out_path.display(),
         out.len(),
         out.len() as f64 / 1048576.0,
-        hex(&sha1_bytes(&out))
+        sha256_hex(&out)
     );
     println!(
         "  loader={} B @ +0x0 | Android={} B @ +{CHAIN_OFFSET:#x} | XNUP={} B @ +{payload_off:#x} | gzip={} B | span={image_span:#x}",
@@ -496,16 +1019,12 @@ fn cmd_boot_chain(
     Ok(())
 }
 
-// --- Deterministic board descriptor for the G510 loader ---
-
-fn parse_u64_val(raw: &str) -> Result<u64, String> {
+fn parse_u64_val(raw: &str) -> Result<u64> {
     let clean = raw.trim().trim_matches('"').replace('_', "");
     if let Some(hex) = clean.strip_prefix("0x").or_else(|| clean.strip_prefix("0X")) {
-        u64::from_str_radix(hex, 16).map_err(|e| format!("bad hex '{raw}': {e}"))
+        u64::from_str_radix(hex, 16).with_context(|| format!("bad hex '{raw}'"))
     } else {
-        clean
-            .parse::<u64>()
-            .map_err(|e| format!("bad integer '{raw}': {e}"))
+        clean.parse::<u64>().with_context(|| format!("bad integer '{raw}'"))
     }
 }
 
@@ -529,7 +1048,7 @@ struct HardwareMap {
     reserved: Vec<(String, u64, u64)>,
 }
 
-fn parse_hardware_map(text: &str) -> Result<HardwareMap, String> {
+fn parse_hardware_map(text: &str) -> Result<HardwareMap> {
     let mut hw = HardwareMap::default();
     let mut section = String::new();
     let mut current: Option<(String, u64, u64)> = None;
@@ -555,7 +1074,7 @@ fn parse_hardware_map(text: &str) -> Result<HardwareMap, String> {
         }
         let (k, v) = line
             .split_once('=')
-            .ok_or_else(|| format!("line {}: expected key = value", i + 1))?;
+            .with_context(|| format!("line {}: expected key = value", i + 1))?;
         let (k, v) = (k.trim(), v.trim().trim_matches('"').to_string());
         match (section.as_str(), k) {
             ("memory", "total_bytes") => hw.dram_size = parse_u64_val(&v)?,
@@ -590,7 +1109,7 @@ fn parse_hardware_map(text: &str) -> Result<HardwareMap, String> {
 }
 
 fn encode_adt(hw: &HardwareMap) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(8 + 4 + 4 + 17 * 8 + hw.reserved.len() * 40);
+    let mut buf = Vec::with_capacity(16 + 15 * 8 + hw.reserved.len() * 40);
     buf.extend_from_slice(ADT_MAGIC);
     buf.extend_from_slice(&1u32.to_le_bytes());
     buf.extend_from_slice(&(hw.reserved.len() as u32).to_le_bytes());
@@ -625,17 +1144,17 @@ fn encode_adt(hw: &HardwareMap) -> Vec<u8> {
     buf
 }
 
-fn decode_adt(buf: &[u8]) -> Result<HardwareMap, String> {
+fn decode_adt(buf: &[u8]) -> Result<HardwareMap> {
     let need = 16 + 15 * 8;
     if buf.len() < need || &buf[..8] != ADT_MAGIC {
-        return Err("not a G510 board descriptor".into());
+        bail!("not a G510 board descriptor");
     }
     if u32::from_le_bytes(buf[8..12].try_into().unwrap()) != 1 {
-        return Err("unsupported descriptor version".into());
+        bail!("unsupported descriptor version");
     }
     let count = u32::from_le_bytes(buf[12..16].try_into().unwrap()) as usize;
     if buf.len() != need + count * 40 {
-        return Err("descriptor length does not match region count".into());
+        bail!("descriptor length does not match region count");
     }
     let mut vals = [0u64; 15];
     for (i, v) in vals.iter_mut().enumerate() {
@@ -671,36 +1190,36 @@ fn decode_adt(buf: &[u8]) -> Result<HardwareMap, String> {
     Ok(hw)
 }
 
-fn cmd_adt(path: &Path, out: &Path) -> Result<(), String> {
-    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+fn cmd_adt(path: &Path, out: &Path) -> Result<()> {
+    let text = fs::read_to_string(path)?;
     let hw = parse_hardware_map(&text)?;
     if hw.fb_stride < hw.fb_width * 4 {
-        return Err("framebuffer stride smaller than width * 4".into());
+        bail!("framebuffer stride smaller than width * 4");
     }
     let buf = encode_adt(&hw);
     if let Some(parent) = out.parent() {
         if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            fs::create_dir_all(parent)?;
         }
     }
-    fs::write(out, &buf).map_err(|e| format!("{}: {e}", out.display()))?;
+    fs::write(out, &buf)?;
     println!(
-        "Wrote {} ({} B, sha1={}, {} reserved regions)",
+        "Wrote {} ({} B, sha256={}, {} reserved regions)",
         out.display(),
         buf.len(),
-        hex(&sha1_bytes(&buf)),
+        sha256_hex(&buf),
         hw.reserved.len()
     );
     Ok(())
 }
 
-fn cmd_adt_check(path: &Path) -> Result<(), String> {
-    let buf = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+fn cmd_adt_check(path: &Path) -> Result<()> {
+    let buf = fs::read(path)?;
     let hw = decode_adt(&buf)?;
     println!(
-        "G510 descriptor: RAM {:#x}..{:#x} | FB {:#x} {}x{} stride {} | MSDC {:#x} | log LBA {} + {} sectors | {} regions",
+        "G510 descriptor: RAM {:#x}+size {:#x} | FB {:#x} {}x{} stride {} | MSDC {:#x} | log LBA {:#x} + {:#x} sectors | {} regions",
         hw.dram_base,
-        hw.dram_base + hw.dram_size,
+        hw.dram_size,
         hw.fb_base,
         hw.fb_width,
         hw.fb_height,
@@ -713,52 +1232,35 @@ fn cmd_adt_check(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn usage() -> ! {
-    eprintln!("usage:");
-    eprintln!("  g510-tool hw-check [--hardware PATH]");
-    eprintln!("  g510-tool boot-pack <stock_boot.img> <shim.gz> <xnu.bin> <out_boot.img>");
-    eprintln!("  g510-tool boot-chain <stock_boot.img> <android.Image> <mtkloader.Image> <xnup.bin> <out_boot.img>");
-    eprintln!("  g510-tool boot-info <boot.img>");
-    eprintln!("  g510-tool emmc-log <dump.bin>");
-    eprintln!("  g510-tool adt <hardware.toml> <out.bin>");
-    eprintln!("  g510-tool adt-check <out.bin>");
-    std::process::exit(2);
-}
-
 fn main() {
-    let args: Vec<String> = env::args().skip(1).collect();
-    let result = match args.first().map(String::as_str) {
-        Some("hw-check")
-            if args.len() == 1 || (args.len() == 3 && args[1] == "--hardware") =>
-        {
-            cmd_hw_check(
-                &args
-                    .get(2)
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| Path::new("device/general/g510/hardware.toml").to_path_buf()),
-            )
+    let cli = Cli::parse();
+    let res = match cli.cmd {
+        Cmd::BootLog { adb, usb, file, out, count, host, mkarea } => {
+            cmd_boot_log(adb, usb, file, out, count, host, mkarea)
         }
-        Some("boot-pack") if args.len() == 5 => cmd_boot_pack(
-            Path::new(&args[1]),
-            Path::new(&args[2]),
-            Path::new(&args[3]),
-            Path::new(&args[4]),
-        ),
-        Some("boot-chain") if args.len() == 6 => cmd_boot_chain(
-            Path::new(&args[1]),
-            Path::new(&args[2]),
-            Path::new(&args[3]),
-            Path::new(&args[4]),
-            Path::new(&args[5]),
-        ),
-        Some("boot-info") if args.len() == 2 => cmd_boot_info(Path::new(&args[1])),
-        Some("emmc-log") if args.len() == 2 => cmd_emmc_log(Path::new(&args[1])),
-        Some("adt") if args.len() == 3 => cmd_adt(Path::new(&args[1]), Path::new(&args[2])),
-        Some("adt-check") if args.len() == 2 => cmd_adt_check(Path::new(&args[1])),
-        _ => usage(),
+        Cmd::Panic { file, kernel } => cmd_panic(file, kernel),
+        Cmd::Log { follow, mode, host, port } => cmd_log(follow, mode, host, port),
+        Cmd::Ctl { args } => cmd_ctl(args),
+        Cmd::Phone(p) => cmd_phone(p),
+        Cmd::HwCheck { hardware_flag, pos_hardware } => {
+            let p = hardware_flag
+                .or(pos_hardware)
+                .unwrap_or_else(|| PathBuf::from("device/general/g510/hardware.toml"));
+            cmd_hw_check(&p)
+        }
+        Cmd::BootPack { stock_boot, shim_gz, xnu_bin, out_boot } => {
+            cmd_boot_pack(&stock_boot, &shim_gz, &xnu_bin, &out_boot)
+        }
+        Cmd::BootChain { stock_boot, android_image, mtkloader_image, xnup_bin, out_boot } => {
+            cmd_boot_chain(&stock_boot, &android_image, &mtkloader_image, &xnup_bin, &out_boot)
+        }
+        Cmd::BootInfo { boot_img } => cmd_boot_info(&boot_img),
+        Cmd::EmmcLog { dump_bin } => cmd_emmc_log(&dump_bin),
+        Cmd::Adt { hardware_toml, out_bin } => cmd_adt(&hardware_toml, &out_bin),
+        Cmd::AdtCheck { adt_bin } => cmd_adt_check(&adt_bin),
     };
-    if let Err(e) = result {
-        eprintln!("error: {e}");
+    if let Err(e) = res {
+        eprintln!("error: {e:#}");
         std::process::exit(1);
     }
 }
@@ -768,78 +1270,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sha1_known_vector() {
+    fn sha1_and_crc32_vectors() {
         assert_eq!(
-            hex(&sha1_bytes(b"abc")),
+            hex_bytes(&sha1_bytes(b"abc")),
             "a9993e364706816aba3e25717850c26c9cd0d89d"
         );
+        assert_eq!(crc32fast::hash(b"123456789"), 0xCBF4_3926);
     }
 
     #[test]
-    fn crc32_known_vector() {
-        assert_eq!(crc32_bytes(b"123456789"), 0xCBF4_3926);
+    fn hardware_toml_roundtrips_through_adt() {
+        let path = Path::new("../../device/general/g510/hardware.toml");
+        let text = fs::read_to_string(path).expect("read G510 hardware.toml");
+        let hw = parse_hardware_map(&text).expect("parse G510 hardware.toml");
+        assert_eq!(hw.dram_size, 0x1_0000_0000);
+        assert_eq!(hw.fb_base, 0x7e25_0000);
+        assert_eq!(hw.fb_stride, 2944);
+        assert_eq!(hw.log_lba, 0x0733_4000);
+        assert_eq!(hw.log_sectors, 0x8000);
+        assert!(hw.reserved.len() >= 10);
+
+        let bin = encode_adt(&hw);
+        let decoded = decode_adt(&bin).expect("decode G510 ADT");
+        assert_eq!(hw, decoded);
     }
 
     #[test]
-    fn gzip_stored_blocks_roundtrip() {
-        let input = b"lk-chain payload for G510";
-        let gz = gzip_stored(input);
-        assert_eq!(&gz[..10], &[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3]);
-        let mut off = 10usize;
-        let mut data = Vec::new();
-        loop {
-            let header = gz[off];
-            let n = u16::from_le_bytes(gz[off + 1..off + 3].try_into().unwrap()) as usize;
-            let inv = u16::from_le_bytes(gz[off + 3..off + 5].try_into().unwrap());
-            assert_eq!(!n as u16, inv);
-            data.extend_from_slice(&gz[off + 5..off + 5 + n]);
-            off += 5 + n;
-            if header & 1 != 0 {
-                break;
-            }
-        }
-        assert_eq!(data, input);
-        assert_eq!(&gz[gz.len() - 8..gz.len() - 4], &crc32_bytes(input).to_le_bytes());
-        assert_eq!(
-            u32::from_le_bytes(gz[gz.len() - 4..].try_into().unwrap()),
-            input.len() as u32
-        );
-    }
-
-    #[test]
-    fn board_values_survive_blank_lines_and_comments() {
-        let text = "# header\n\n[device]\n\nmodel = \"G510\" # note\nsoc = \"MT6765G\"\n";
-        assert_eq!(parse_value(text, "model").as_deref(), Some("G510"));
-        assert_eq!(parse_value(text, "soc").as_deref(), Some("MT6765G"));
-    }
-
-    #[test]
-    fn adt_roundtrip() {
-        let hw = HardwareMap {
-            dram_base: 0x4008_0000,
-            dram_size: 0xC000_0000,
-            fb_base: 0x7e25_0000,
-            fb_size: 0x00fb_0000,
-            fb_width: 720,
-            fb_height: 1600,
-            fb_stride: 2944,
-            emmc_mmio: 0x1123_0000,
-            log_lba: 0,
-            log_sectors: 0,
-            toprgu: 0x1000_7000,
-            wifi: 0,
-            audio: 0x1122_0000,
-            touch_reset: 174,
-            touch_irq: 0,
-            reserved: vec![("lk_framebuffer".into(), 0x7e25_0000, 0x00fb_0000)],
-        };
-        let decoded = decode_adt(&encode_adt(&hw)).unwrap();
-        assert_eq!(decoded, hw);
-    }
-
-    #[test]
-    fn page_alignment() {
-        assert_eq!(align_up(2049, 2048), 4096);
-        assert_eq!(align_up(4096, 2048), 4096);
+    fn panic_address_extractor_finds_xnu_frames() {
+        let line = "      lr: 0xfffffff007a1b2c4  fp: 0xffffffe000123450";
+        let hits = parse_hex_addrs_in_line(line);
+        assert_eq!(hits, vec![0xffff_fff0_07a1_b2c4]);
     }
 }

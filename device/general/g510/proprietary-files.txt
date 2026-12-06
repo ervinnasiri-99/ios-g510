@@ -1,0 +1,20 @@
+# Verified vendor firmware manifest on General Mobile GM 21 Plus (`G510` / `k65v1_64_bsp`).
+# Read-only SHA-256 digests recorded directly from `/vendor/firmware` on G510; binary blobs are NEVER committed.
+# Format: <device_path> | <bytes> | sha256:<digest>
+
+# Novatek NT36525 (`NVT-ts`) SPI1 (`0x1100a000`) In-Cell TDDI Touch Host-Download Firmware
+/vendor/firmware/novatek_ts_fw.bin | 139264 | sha256:c47a8eba30057f034a92fd36cb664986d50bc9e12ce35093d06d0fe6e4a034dd
+/vendor/firmware/novatek_ts_fw_tm_144hz.bin | 139264 | sha256:c47a8eba30057f034a92fd36cb664986d50bc9e12ce35093d06d0fe6e4a034dd
+
+# MediaTek CONNSYS `0x6765` (`gen4m` @ `0x18000000`) + `MT6631` Wi-Fi / Bluetooth / MCU / FM (`CERVINO_SOC1_0_E1_ASIC`)
+/vendor/firmware/WIFI_RAM_CODE_soc1_0_1_1.bin | 639512 | sha256:9d55c48f344d7b99e34e8b58128a00370f33396b1367d47251056cb2003a9b31
+/vendor/firmware/soc1_0_ram_wifi_1_1_hdr.bin | 196216 | sha256:d8e312ba386d2e2eb426806716be7b76cc925c1ec3b01b73b8535b815faf28ac
+/vendor/firmware/soc1_0_ram_bt_1_1_hdr.bin | 571053 | sha256:3435f57f91576a4f3896bcb5eacf8c37d128aa8ba054013d275741d5857fc463
+/vendor/firmware/soc1_0_ram_mcu_1_1_hdr.bin | 105916 | sha256:a0a60984c94ffdfbc6952aa307feae5c906f2e367593a6c9345205dd65b02e04
+/vendor/firmware/soc1_0_patch_mcu_1_1_hdr.bin | 26574 | sha256:61ebe6bdebe1513802b3f2c421b560f6a37123e4b00661bc755130a4741832da
+/vendor/firmware/mt6631_fm_v1_coeff.bin | 1092 | sha256:d32f4a16b35f950ed1a57f2ae88f77ac4b5674d5c4210b65f6fe7912901fd8db
+/vendor/firmware/mt6631_fm_v1_patch.bin | 1028 | sha256:ba35c74d26660729caf83b41a567e700f633b6c99384dfa6cbb3c17ceb767e26
+
+# Imagination PowerVR Rogue GE8320 GPU Firmware
+/vendor/firmware/rgx.fw | 114688 | sha256:26450212605f42cecb11b254c7c1a27d628db361ba735436b4a9c79bd22101e3
+/vendor/firmware/rgx.sh | 309200 | sha256:9e7459b14dc9a316963db2df0f16d4f36c54e8505818e5956b40342f9ce2517a

@@ -1,39 +1,46 @@
 # General Mobile GM 21 Plus (G510) hardware map.
-# Only values read from the connected phone or from the shipped DTB/DTBO are written here.
-# Candidate values are marked and must be proven by a boot log before use.
-# Evidence: https://github.com/ervinnasiri-99/android_device_general_g510/tree/main/evidence
+# Every concrete value below was read directly from the connected G510 (ADB + root sysfs/procfs)
+# or verified against the shipped DTB/DTBO. No personal identifiers (serials/IMEIs/MACs) are stored.
 
 [device]
 brand = "General Mobile"
 market_name = "GM 21 Plus"
 model = "G510"
 codename = "k65v1_64_bsp"
+device_code = "G510"
 soc = "MT6765G"
 soc_alt = "MT6765"
 dt_compatible = "mediatek,MT6765"
 arch = "arm64"
-android = "12 (SP1A.210812.016, API 31)"
+android = "12 (SP1A.210812.016, Linux 4.19.191)"
 bootloader = "unlocked (ro.boot.flash.locked=0, verifiedbootstate=orange)"
-slots = "a/b"
+slots = "a/b (active=_a)"
 
 [cpu]
 cores = 8
+implementer = "0x41"
 part = "0xd03"
 name = "ARM Cortex-A53"
-isa = "ARMv8-A (fp asimd aes pmull sha1 sha2 crc32)"
+isa = "ARMv8.0-A (fp asimd evtstrm aes pmull sha1 sha2 crc32 cpuid; no PAC/LSE/FP16)"
 
 [memory]
-total_bytes = 0x40000000
+# Physical DRAM span 0x40000000 .. 0x13fffffff (4 GiB; Linux MemTotal = 3,882,816 kB).
+total_bytes = 0x100000000
 kernel_load_phys = 0x40080000
 dram_end = 0x13fffffff
-# Candidate XNU range from live /proc/iomem; verify with fbdiag before flashing.
-xnu_phys_base_candidate = 0xc0000000
-xnu_size_candidate = 0x7ff00000
+# Contiguous high System RAM below the 0x127000000 reserved carveout (/proc/iomem).
+xnu_phys_base = 0xc0000000
+xnu_size = 0x67000000
 
 [[memory.reserved]]
-name = "lk_framebuffer"
-base = 0x7e250000
-size = 0x00fb0000
+name = "low_boot_resv"
+base = 0x41650000
+size = 0x001a0000
+
+[[memory.reserved]]
+name = "lk_ram_console"
+base = 0x47880000
+size = 0x00029000
 
 [[memory.reserved]]
 name = "ramoops_pstore"
@@ -46,20 +53,54 @@ base = 0x47d80000
 size = 0x00050000
 
 [[memory.reserved]]
-name = "tee_secmem"
-base = 0x7f400000
-size = 0x00200000
+name = "scp_sspm_resv"
+base = 0x51b00000
+size = 0x00b74000
 
 [[memory.reserved]]
 name = "teei_reserved"
 base = 0x70000000
 size = 0x03c00000
-# Candidate warm-reset marker/panic log inside this region; not confirmed.
-marker_pa_candidate = 0x47d60000
-panic_log_pa_candidate = 0x47d61000
+
+[[memory.reserved]]
+name = "consys_resv"
+base = 0x76000000
+size = 0x01600000
+
+[[memory.reserved]]
+name = "gz_resv"
+base = 0x78000000
+size = 0x00170000
+
+[[memory.reserved]]
+name = "lk_framebuffer"
+base = 0x7e250000
+size = 0x00fb0000
+
+[[memory.reserved]]
+name = "tee_secmem"
+base = 0x7f400000
+size = 0x00400000
+
+[[memory.reserved]]
+name = "modem_md1_resv"
+base = 0x8e000000
+size = 0x10000000
+
+[[memory.reserved]]
+name = "sub_4g_hole"
+base = 0xfeff6000
+size = 0x0100a000
+
+[[memory.reserved]]
+name = "high_dram_resv"
+base = 0x127000000
+size = 0x19000000
 
 [storage]
 type = "emmc"
+emmc_name = "SLD64G"
+total_sectors = 120832000
 controller = "mediatek,msdc"
 mmio_base = 0x11230000
 mmio_size = 0x00010000
@@ -67,51 +108,84 @@ irq = 79
 bus_width = 8
 max_frequency_hz = 200000000
 partition_scheme = "A/B with dynamic super"
-userdata = "mmcblk0p41"
+active_slot = "_a"
+lk_a = "mmcblk0p22"
+lk_a_first_lba = 931840
+lk_a_sectors = 2048
 boot_a = "mmcblk0p23"
+boot_a_first_lba = 933888
+boot_a_sectors = 65536
+vendor_boot_a = "mmcblk0p24"
+vendor_boot_a_first_lba = 999424
+vendor_boot_a_sectors = 131072
 dtbo_a = "mmcblk0p25"
+dtbo_a_first_lba = 1130496
+dtbo_a_sectors = 16384
+vbmeta_a = "mmcblk0p27"
+vbmeta_a_first_lba = 1157120
+vbmeta_a_sectors = 16384
+lk_b = "mmcblk0p35"
+lk_b_first_lba = 1456128
+lk_b_sectors = 2048
+boot_b = "mmcblk0p36"
+boot_b_first_lba = 1458176
+boot_b_sectors = 65536
+dtbo_b = "mmcblk0p38"
+dtbo_b_first_lba = 1654784
+dtbo_b_sectors = 16384
+super = "mmcblk0p40"
+super_first_lba = 1687552
+super_sectors = 8388608
+vbmeta_b = "mmcblk0p41"
+vbmeta_b_first_lba = 10076160
+vbmeta_b_sectors = 16384
+userdata = "mmcblk0p44"
+userdata_first_lba = 10125312
+userdata_sectors = 110585792
+# Live GPT on G510: flashinfo is mmcblk0p46 at LBA 120,799,168 (0x7334000), 32,768 sectors (16 MiB).
 early_log_partition = "flashinfo"
-# From MT6765_Android_scatter.txt: flashinfo at 0xffff0080, size 0x1000000 bytes.
-early_log_first_lba = 0x7fff80
+early_log_block = "mmcblk0p46"
+early_log_first_lba = 0x7334000
 early_log_sectors = 0x8000
-lk_a_first_lba = 0xe3800
-boot_a_first_lba = 0xe4000
-boot_a_sectors = 0x10000
-dtbo_a_first_lba = 0x114000
-super_first_lba = 0x19c000
-userdata_first_lba = 0x9a8000
-userdata_sectors = 0x600000
 
 [display]
-# Primary candidate from DT reserved memory; the DTBO atag alternative is below.
+# Proven from live /proc/device-tree/chosen/atag,videolfb on G510:
+# 7e250000 00000000 00000001 00001736 00fb0000 "nt36525_hdp_dsi_vdo_boe_drip_incell"
 fb_base = 0x7e250000
 fb_size = 0x00fb0000
-panel = "nt35695B_fhd_dsi_cmd_auo_rt5081_drv"
-mode = "DSI command mode"
+panel = "nt36525_hdp_dsi_vdo_boe_drip_incell"
+mode = "DSI video mode"
 width = 720
 height = 1600
 stride_bytes = 2944
+bpp = 32
 refresh_hz = 60
+atag_fps_x100 = 5942
+dispsys_base = 0x14000000
 ovl0_base = 0x1400b000
+rdma0_base = 0x1400d000
+dsi0_base = 0x14014000
 disp_mutex_en = 0x14001020
 disp_mutex_run = 0x14001024
-# The DTBO video LFBB tag gives 0x5e605000; the DT reserved-memory reg gives 0x7e250000.
-# Both are recorded; pick only after a boot log proves which one the LK uses.
-dtbo_videolfb_base_candidate = 0x5e605000
-dtbo_videolfb_vram_bytes = 0x017bb000
+subpmic_backlight = "mt6370_pmu_bled (I2C5 0x34)"
+subpmic_bias = "mt6370_pmu_dsv (I2C5 0x34)"
 
 [input.touch]
-compatible = "focaltech,fts"
-bus = "spi"
+# Proven from live /sys/bus/spi/devices/spi1.0 -> driver=NVT-ts and /proc/nvt_fw_version:
+# NVTCapacitiveTouchScreen (event2), fw_ver=7, x_num=18, y_num=32, in-cell TDDI with NT36525 panel.
+driver = "NVT-ts"
+compatible = "novatek,NVT-ts-spi"
+controller = "NT36525"
+bus = "spi1.0"
+spi_mmio_base = 0x1100a000
+fw_ver = 7
+x_channels = 18
+y_channels = 32
 max_points = 10
 coords_width = 720
 coords_height = 1600
 reset_gpio = 174
-reset_flags = 1
-# DTBO overlay uses a placeholder GPIO controller phandle; number/flags are 0/2.
 irq_gpio_number = 0
-irq_gpio_flags = 2
-gpio_controller_phandle = "unresolved in overlay"
 
 [input.buttons]
 compatible = "mediatek,kpd"
@@ -125,11 +199,13 @@ reset_key_code = 115
 toprgu_base = 0x10007000
 timer_base = 0x10017000
 uart_base = 0x11020000
+musb_base = 0x11200000
+usb_phy_base = 0x11cc0000
 gicd_base = 0x0c000000
 gicr_base = 0x0c100000
 gpu_family = "PowerVR Rogue"
 gpu = "GE8320"
-# From the stock DTB: wifi@18000000 reg 0x18000000 size 0x100000, irq 268.
+gpu_gles = "OpenGL ES 3.2 build 1.13@5776728"
 connsys_base = 0x18000000
 connsys_size = 0x100000
 connsys_irq = 268
@@ -138,7 +214,17 @@ connsys_gen = "gen4m"
 wifi_companion = "MT6631"
 wifi_firmware_tag = "CERVINO_SOC1_0_E1_ASIC"
 audio_afe_base = 0x11220000
+audio_sram_base = 0x11221000
 audio_codec = "MT6357"
+fuel_gauge = "CW2015"
+fuel_gauge_i2c_bus = 0
+fuel_gauge_i2c_addr = 0x62
+subpmic = "MT6370"
+subpmic_i2c_bus = 5
+subpmic_i2c_addr = 0x34
+typec_i2c_bus = 5
+typec_i2c_addr = 0x4e
+modem_baseband = "MOLY.LR12A.R3.MP.V267.5.P7 (LWTG_6177M_R3_6765)"
 
 [evidence]
 main_dtb_sha256 = "48709957e9d77b16c36eadb21439c70ac6beec78b6af9563a8de99db901e6ceb"

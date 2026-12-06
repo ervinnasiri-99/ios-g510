@@ -1,19 +1,19 @@
 # CLAUDE.md — ios-g510 (General Mobile GM 21 Plus / `G510`)
 
-## Language & Engineering Rules
+See [AGENTS.md](AGENTS.md) and [REFS.toml](REFS.toml) for the complete hardware map, reference commits, crate-import rules, and tracker workflow.
 
-1. New boot tools, loaders, UEFI apps (`uefi` crate), host and flashing tools, daemons, services and driver logic go in Rust, behind a thin C/C++ shim where hardware needs it.
-2. C or C++ only for XNU, IOKit's C++ interfaces, patches to existing C/C++ code and vendor ABIs. No Python in anything that ships or runs on the device.
-3. Reuse the MIT Rust crates in `akshaynexus/iOSPlus10` (`tools/op10tool`) and `akshaynexus/OneiOS` (`tools/oneios-tool`, `runtime/`) as subcommands in the same style; keep their licenses and credits. GPL Linux drivers are a reference.
-4. Never flash, resize partitions or wipe data without asking first and checking backups in `backups/`. Never commit keys, `.env`, IPSWs or vendor firmware. Only claim an area works from a build, boot log, capture or pushed doc on `G510`; unproven stays `unknown`.
+## Language & Crate-Import Rules
+
+1. **Import before writing:** use popular `crates.io` libraries (`clap`, `flate2`, `crc32fast`, `sha1`, `sha2`, `object`, `addr2line`, `plist`, `ureq`, `android-sparse`, `lzfse_rust`, etc.) and `akshaynexus/OneiOS` MIT crates (`oneios-ksym`, `oneios-sym`, `oneios-log`, `oneios-ioslog`, `oneios-a64`, `oneios-image`, `oneios-ios`, `oneios-tweaks`, `oneios-phone`, `oneios-common`) via `Cargo.toml`, and call `op10tool` (`akshaynexus/iOSPlus10`) and `oneios-tool` (`akshaynexus/OneiOS`) behind the central **`g510-tool`** CLI (`boot-log`, `panic`, `log --follow`, `ctl`, `phone`).
+2. **Write new code in Rust** only when no crate above covers it (boot tools, loaders, UEFI apps, host tools, services, and `#![no_std]` hardware drivers in `drivers/g510-hw` behind thin C/C++ shims).
+3. **C/C++ strictly where Rust cannot go:** XNU kernel internals, IOKit C++ `IOService` classes, patches to existing C/C++ code, and vendor ABIs. No Python in anything shipped or run on the device.
+4. **Safety & Attribution:** credit all reused crates/repos in `CREDITS.md`; GPL Linux drivers are hardware references only. Never flash, `fastboot boot`, or wipe partitions without explicit user approval and verified backups in `backups/`. Never commit keys, `.env`, IPSWs, or vendor blobs.
 
 ## iOSOnAnd tracker
 
-This port is at https://hackios.appaiproxy.com/device/general-mobile-gm-21-plus (repo `ervinnasiri-99/ios-g510`, phone `general-mobile-gm-21-plus`). Follow the `iosonand-tracker` skill (`.claude/skills/iosonand-tracker/SKILL.md`; latest at https://hackios.appaiproxy.com/SKILL.md):
+This port is at https://hackios.appaiproxy.com/device/general-mobile-gm-21-plus (repo `ervinnasiri-99/ios-g510`, phone `general-mobile-gm-21-plus`). Follow `.claude/skills/iosonand-tracker/SKILL.md` (latest at https://hackios.appaiproxy.com/SKILL.md):
 
-- keep `cli.mjs` outside the repo (`~/.local/share/iosonand/cli.mjs`) and verify its sha256 before running;
-- prefs in `~/.config/iosonand/agent-prefs.json`: `updates: auto`, `posts: ask`, `asked: 2026-11-30`. Update areas/features/GPU/GPU issues after a boot that proves or breaks something, and report the changes; post releases only after a yes;
-- always ask and show the exact file and caption before uploading any image or video, even when updates are `auto`;
-- sign in by gist proof or a scoped `TRACKER_TOKEN=ion_...`, never by a token in a file or chat;
-- no personal data, vendor files or keys; only claim what a log, capture or pushed doc shows;
-- read the current state first, cite a public `--source`, and queue writes if the tracker is unreachable.
+- keep `cli.mjs` outside the repo (`~/.local/share/iosonand/cli.mjs`) and read/verify its `sha256` before running;
+- follow `~/.config/iosonand/agent-prefs.json` (`updates: auto`, `posts: ask`); ask once if missing;
+- always ask and show the exact file and caption before uploading any image or video (`--photo`, `media-upload`, `update` with files);
+- never include personal data, vendor files, or API keys; only claim what a log, capture, or pushed doc shows.

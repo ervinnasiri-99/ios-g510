@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["refs"]
 members = [
     "drivers/angelica-hw",
     "drivers/g510-hw",
