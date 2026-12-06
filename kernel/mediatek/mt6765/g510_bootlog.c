@@ -9,7 +9,7 @@
  */
 
 #include <stdint.h>
-#include "../../../drivers/g510-hw/include/g510_hw.h"
+#include "g510_hw.h"
 
 #define SECTORS_PER_4K 8u
 
@@ -217,3 +217,111 @@ void g510_bootlog_finish(
     );
     (void)write_4k_fenced(msdc0_virt, slot_lba, g_blk_buf);
 }
+
+#if defined(XNU_KERNEL_PRIVATE)
+#include <sys/param.h>
+#include <sys/systm.h>
+#include <pexpert/pexpert.h>
+
+extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+extern uint32_t mapple_log_copy(uint64_t *pos, char *out, uint32_t max);
+
+static volatile uint8_t *s_msdc0 = 0;
+static volatile uint8_t *s_ramoops = 0;
+static volatile uint8_t *s_toprgu = 0;
+static uint64_t s_copied_pos = 0u;
+static uint32_t s_panic_sec = 30u;
+static uint32_t s_panic_fb = 0u;
+static char s_cur_line[256];
+static uint32_t s_cur_len = 0u;
+static char s_last_panic_line[256];
+
+static uint64_t xnu_uptime_ms(void) {
+#if defined(__aarch64__)
+    uint64_t cnt = 0, freq = 0;
+    __asm__ volatile("mrs %0, cntpct_el0" : "=r"(cnt));
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+    uint64_t f = freq ? freq : 13000000ull;
+    return cnt / (f / 1000ull);
+#else
+    return 0ull;
+#endif
+}
+
+static void record_line_char(char c) {
+    if (c == '\r') {
+        return;
+    }
+    if (c == '\n') {
+        s_cur_line[s_cur_len] = '\0';
+        for (uint32_t i = 0; i + 6u <= s_cur_len; i++) {
+            if (s_cur_line[i] == 'p' && s_cur_line[i + 1] == 'a' && s_cur_line[i + 2] == 'n' &&
+                s_cur_line[i + 3] == 'i' && s_cur_line[i + 4] == 'c' && s_cur_line[i + 5] == '(') {
+                for (uint32_t j = 0; j < sizeof(s_last_panic_line) - 1u && s_cur_line[j]; j++) {
+                    s_last_panic_line[j] = s_cur_line[j];
+                    s_last_panic_line[j + 1u] = '\0';
+                }
+                break;
+            }
+        }
+        s_cur_len = 0u;
+        return;
+    }
+    if (s_cur_len + 1u < sizeof(s_cur_line)) {
+        s_cur_line[s_cur_len++] = c;
+    }
+}
+
+void g510_xnu_bootlog_sync(void) {
+    char buf[512];
+    const char *ba = PE_boot_args();
+    uint64_t up = xnu_uptime_ms();
+
+    for (;;) {
+        uint32_t n = mapple_log_copy(&s_copied_pos, buf, (uint32_t)sizeof(buf));
+        if (n == 0u) {
+            break;
+        }
+        for (uint32_t i = 0; i < n; i++) {
+            record_line_char(buf[i]);
+            g510_bootlog_putc(s_msdc0, s_ramoops, buf[i], up, version, ba);
+        }
+    }
+}
+
+void g510_xnu_bootlog_start(void) {
+    uint32_t log_lba = (uint32_t)G510_FLASHINFO_FIRST_LBA;
+    (void)PE_parse_boot_argn("mp_emmc_log_lba", &log_lba, sizeof(log_lba));
+    (void)PE_parse_boot_argn("g510panic", &s_panic_sec, sizeof(s_panic_sec));
+    (void)PE_parse_boot_argn("g510panic_fb", &s_panic_fb, sizeof(s_panic_fb));
+
+    s_ramoops = (volatile uint8_t *)ml_io_map((vm_offset_t)0x47cd0000u, (vm_size_t)0x40000u);
+    s_toprgu = (volatile uint8_t *)ml_io_map((vm_offset_t)G510_TOPRGU_BASE, (vm_size_t)0x1000u);
+    if (log_lba == (uint32_t)G510_FLASHINFO_FIRST_LBA) {
+        s_msdc0 = (volatile uint8_t *)ml_io_map((vm_offset_t)G510_MSDC0_BASE, (vm_size_t)0x10000u);
+        if (g510_bootlog_init(s_msdc0, version, PE_boot_args()) != 0) {
+            s_msdc0 = 0;
+        }
+    }
+    g510_xnu_bootlog_sync();
+}
+
+void g510_xnu_panic_hook(unsigned int type) {
+    (void)type;
+    if (!s_toprgu) {
+        return;
+    }
+    g510_xnu_bootlog_sync();
+    const char *reason = s_last_panic_line[0] ? s_last_panic_line : "XNU panic";
+    g510_panic_hold_and_restart(
+        s_msdc0,
+        s_toprgu,
+        s_panic_sec,
+        s_panic_fb ? 1 : 0,
+        xnu_uptime_ms(),
+        version,
+        PE_boot_args(),
+        reason
+    );
+}
+#endif /* XNU_KERNEL_PRIVATE */

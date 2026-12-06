@@ -59,4 +59,65 @@ new_holes = """\t\tstatic const pmap_paddr_t angelica_holes[][2] = {
 \t\t};"""
 assert old_holes in atxt, "angelica_holes block not matched in arm_vm_init.c"
 avm.write_text(atxt.replace(old_holes, new_holes, 1), encoding="utf-8")
+
+# 3. Register g510_msdc.c, g510_bootlog.c, g510_usb_panic.c in bsd/conf/files
+bsd_files = xnu / "bsd/conf/files"
+bftxt = bsd_files.read_text(encoding="utf-8")
+old_usb_entry = "bsd/dev/usb_link.c\t\t\tstandard"
+new_usb_entries = old_usb_entry + "\nbsd/dev/g510_msdc.c\t\t\tstandard\nbsd/dev/g510_bootlog.c\t\tstandard\nbsd/dev/g510_usb_panic.c\t\tstandard"
+assert old_usb_entry in bftxt, "bsd/conf/files missing usb_link.c entry"
+bsd_files.write_text(bftxt.replace(old_usb_entry, new_usb_entries, 1), encoding="utf-8")
+
+# 4. Link kernel against Rust #![no_std] staticlib libg510_hw.a
+makeinc = xnu / "makedefs/MakeInc.def"
+mtxt = makeinc.read_text(encoding="utf-8")
+old_arch_lib = "LD_KERNEL_ARCHIVES = $(LDFLAGS_KERNEL_SDK) -lfirehose_kernel"
+new_arch_lib = "LD_KERNEL_ARCHIVES = $(LDFLAGS_KERNEL_SDK) -lfirehose_kernel -lg510_hw"
+assert old_arch_lib in mtxt, "MakeInc.def missing LD_KERNEL_ARCHIVES line"
+makeinc.write_text(mtxt.replace(old_arch_lib, new_arch_lib, 1), encoding="utf-8")
+
+# 5. Retarget MT6781 USB T-PHY MMIO (0x11ca0300) to live G510 DTB usb-phy@11210000 (0x11cc0800)
+usblink = xnu / "bsd/dev/usb_link.c"
+utxt = usblink.read_text(encoding="utf-8")
+assert "#define TPHY_PA         0x11ca0000u" in utxt, "usb_link.c TPHY_PA not matched"
+utxt = utxt.replace("#define TPHY_PA         0x11ca0000u", "#define TPHY_PA         0x11cc0000u", 1)
+utxt = utxt.replace("#define U2PORT          0x300", "#define U2PORT          0x800", 1)
+usblink.write_text(utxt, encoding="utf-8")
+
+# 6. Wire g510_xnu_bootlog_start() and g510_xnu_panic_hook() into MapplePlatformExpert
+mpe = xnu / "iokit/Kernel/arm/MapplePlatformExpert.cpp"
+mpetxt = mpe.read_text(encoding="utf-8")
+old_decl = 'extern "C" void mapple_mem4g_report(void);        /* arm_vm_init.c: mp_mem4g\'s holes (MT6781 only) */'
+new_decl = old_decl + '\nextern "C" void g510_xnu_bootlog_start(void);\nextern "C" void g510_xnu_panic_hook(unsigned int type);'
+assert old_decl in mpetxt, "MapplePlatformExpert.cpp mapple_mem4g_report decl not matched"
+mpetxt = mpetxt.replace(old_decl, new_decl, 1)
+
+old_halt = "MapplePlatformExpert::haltRestart(unsigned int type)\n{\n\tstatic vm_offset_t toprgu;"
+new_halt = (
+    "MapplePlatformExpert::haltRestart(unsigned int type)\n{\n"
+    "\tstatic vm_offset_t toprgu;\n\n"
+    "\tif (type == kPEPanicDiagnosticsDone || type == kPEPanicRestartCPU || type == kPEPanicRestartCPUNoCallouts) {\n"
+    "\t\tg510_xnu_panic_hook(type);\n"
+    "\t}"
+)
+assert old_halt in mpetxt, "MapplePlatformExpert.cpp haltRestart not matched"
+mpetxt = mpetxt.replace(old_halt, new_halt, 1)
+
+old_start_end = "#if defined(MT6781)\n\tmapple_mem4g_report();\n#endif\n\treturn true;"
+new_start_end = "#if defined(MT6781)\n\tmapple_mem4g_report();\n#endif\n\tg510_xnu_bootlog_start();\n\treturn true;"
+assert old_start_end in mpetxt, "MapplePlatformExpert.cpp start() tail not matched"
+mpe.write_text(mpetxt.replace(old_start_end, new_start_end, 1), encoding="utf-8")
+
+# 7. Sync flashinfo bootlog immediately if root disk init fails
+mtkufs = xnu / "bsd/dev/mtk_ufs.c"
+mfstxt = mtkufs.read_text(encoding="utf-8")
+old_root_err = "\tif (!su.ready) {\n\t\tint error = mtk_ufs_init();\n\t\tif (error) {\n\t\t\treturn error;\n\t\t}\n\t}"
+new_root_err = (
+    "\tif (!su.ready) {\n\t\tint error = mtk_ufs_init();\n\t\tif (error) {\n"
+    "\t\t\textern void g510_xnu_bootlog_sync(void);\n"
+    "\t\t\tg510_xnu_bootlog_sync();\n"
+    "\t\t\treturn error;\n\t\t}\n\t}"
+)
+assert old_root_err in mfstxt, "mtk_ufs.c mtk_ufs_rootdev error path not matched"
+mtkufs.write_text(mfstxt.replace(old_root_err, new_root_err, 1), encoding="utf-8")
 PY

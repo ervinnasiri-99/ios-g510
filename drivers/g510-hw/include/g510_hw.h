@@ -51,6 +51,10 @@ typedef struct {
 } g510_battery_reading;
 
 /* MMIO pointers must already map the physical addresses above. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 void g510_toprgu_arm_fastboot_watchdog(volatile uint8_t *toprgu_virt, uint32_t seconds);
 void g510_toprgu_reboot(volatile uint8_t *toprgu_virt, int to_fastboot);
 
@@ -89,5 +93,41 @@ int g510_msdc_bring_up(volatile uint8_t *msdc0_virt);
 int g510_msdc_read(volatile uint8_t *msdc0_virt, uint64_t lba, uint32_t count, uint32_t *dst);
 int g510_msdc_write(volatile uint8_t *msdc0_virt, uint64_t lba, uint32_t count,
                     const uint32_t *src, uint64_t log_first, uint64_t log_sectors);
+
+/* Persistent bootlog and polled USB/TopRGU panic hooks (g510_bootlog.c / g510_usb_panic.c). */
+int g510_bootlog_init(volatile uint8_t *msdc0_virt, const char *kversion, const char *bootargs);
+void g510_bootlog_putc(
+    volatile uint8_t *msdc0_virt,
+    volatile uint8_t *ramoops_virt,
+    char c,
+    uint64_t uptime_ms,
+    const char *kversion,
+    const char *bootargs
+);
+void g510_bootlog_finish(
+    volatile uint8_t *msdc0_virt,
+    uint32_t state,
+    uint64_t uptime_ms,
+    const char *kversion,
+    const char *bootargs,
+    const char *end_reason
+);
+void g510_panic_hold_and_restart(
+    volatile uint8_t *msdc0_virt,
+    volatile uint8_t *toprgu_virt,
+    uint32_t panic_timeout_sec,
+    int default_to_fastboot,
+    uint64_t uptime_ms,
+    const char *kversion,
+    const char *bootargs,
+    const char *first_panic_line
+);
+void g510_xnu_bootlog_start(void);
+void g510_xnu_bootlog_sync(void);
+void g510_xnu_panic_hook(unsigned int type);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

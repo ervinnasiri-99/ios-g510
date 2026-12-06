@@ -10,9 +10,12 @@
  */
 
 #include <stdint.h>
-#include "../../../drivers/g510-hw/include/g510_hw.h"
+#include "g510_hw.h"
 
 /* Optional weak USB panic hooks supplied by Open Mapple `bsd/dev/usb_link.c` (`musb-hdrc`). */
+int g510_musb_panic_begin(void);
+int g510_musb_panic_poll(void);
+
 __attribute__((weak)) int g510_musb_panic_begin(void) {
     return 0;
 }
@@ -21,15 +24,6 @@ __attribute__((weak)) int g510_musb_panic_begin(void) {
 __attribute__((weak)) int g510_musb_panic_poll(void) {
     return -1;
 }
-
-extern void g510_bootlog_finish(
-    volatile uint8_t *msdc0_virt,
-    uint32_t state,
-    uint64_t uptime_ms,
-    const char *kversion,
-    const char *bootargs,
-    const char *end_reason
-);
 
 static inline uint64_t read_cntpct(void) {
 #if defined(__aarch64__)

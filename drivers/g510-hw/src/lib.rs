@@ -233,40 +233,48 @@ impl Default for TouchFrame {
 /// - `y = ((p[2] as u16) << 4) | ((p[3] & 0x0F) as u16)`
 /// - `area = p[4]`, `pressure = p[5]`
 pub fn nvt_parse_slice(buf: &[u8]) -> Option<TouchFrame> {
-    if buf.len() < MAX_TOUCHES * 6 {
-        return None;
-    }
+    let raw = buf.get(..MAX_TOUCHES * 6)?;
     // Reject an all-0xFF bus-floating SPI readout.
-    if buf[..MAX_TOUCHES * 6].iter().all(|&b| b == 0xFF) {
+    if raw.iter().all(|&b| b == 0xFF) {
         return None;
     }
     let mut frame = TouchFrame::default();
     let mut valid = 0usize;
-    for slot in buf[..MAX_TOUCHES * 6].chunks_exact(6) {
-        let status = slot[0] & 0x07;
+    for slot in raw.chunks_exact(6) {
+        let (&b0, &b1, &b2, &b3, &b4, &b5) = (
+            slot.first()?,
+            slot.get(1)?,
+            slot.get(2)?,
+            slot.get(3)?,
+            slot.get(4)?,
+            slot.get(5)?,
+        );
+        let status = b0 & 0x07;
         if status != TOUCH_EVENT_DOWN && status != TOUCH_EVENT_MOVE && status != TOUCH_EVENT_UP {
             continue;
         }
-        let raw_id = (slot[0] >> 3) & 0x1F;
+        let raw_id = (b0 >> 3) & 0x1F;
         if raw_id == 0 || (raw_id as usize) > MAX_TOUCHES {
             continue;
         }
-        let x = (((slot[1] as u16) << 4) | ((slot[3] >> 4) as u16)).min(PANEL_W - 1);
-        let y = (((slot[2] as u16) << 4) | ((slot[3] & 0x0F) as u16)).min(PANEL_H - 1);
+        let x = (((b1 as u16) << 4) | ((b3 >> 4) as u16)).min(PANEL_W - 1);
+        let y = (((b2 as u16) << 4) | ((b3 & 0x0F) as u16)).min(PANEL_H - 1);
         let pressure = if status == TOUCH_EVENT_UP {
             0
         } else {
-            slot[5].max(1)
+            b5.max(1)
         };
-        frame.points[valid] = TouchPoint {
-            id: raw_id - 1,
-            event: status,
-            x,
-            y,
-            pressure,
-            area: slot[4],
-        };
-        valid += 1;
+        if let Some(dst) = frame.points.get_mut(valid) {
+            *dst = TouchPoint {
+                id: raw_id - 1,
+                event: status,
+                x,
+                y,
+                pressure,
+                area: b4,
+            };
+            valid += 1;
+        }
     }
     frame.count = valid as u8;
     Some(frame)
@@ -309,32 +317,53 @@ pub unsafe extern "C" fn g510_fts_parse_frame(
         return -1;
     }
     let buf = core::slice::from_raw_parts(raw, len);
-    let count = (buf[0] & 0x0F) as usize;
-    if count > MAX_TOUCHES || len < 1 + count * 6 {
+    let Some(&b0) = buf.first() else {
+        return -1;
+    };
+    let count = (b0 & 0x0F) as usize;
+    let Some(points_end) = count.checked_mul(6).and_then(|n| n.checked_add(1)) else {
+        return -1;
+    };
+    if count > MAX_TOUCHES || len < points_end {
         return -1;
     }
+    let Some(rest) = buf.get(1..) else {
+        return -1;
+    };
     let mut frame = TouchFrame::default();
     let mut valid = 0usize;
-    for point in buf[1..].chunks_exact(6).take(count) {
-        let event = (point[0] >> 6) & 0x03;
+    for point in rest.chunks_exact(6).take(count) {
+        let (Some(&p0), Some(&p1), Some(&p2), Some(&p3), Some(&p4), Some(&p5)) = (
+            point.first(),
+            point.get(1),
+            point.get(2),
+            point.get(3),
+            point.get(4),
+            point.get(5),
+        ) else {
+            continue;
+        };
+        let event = (p0 >> 6) & 0x03;
         if event == 0x03 {
             continue;
         }
-        let id = (point[2] >> 4) & 0x0F;
+        let id = (p2 >> 4) & 0x0F;
         if id as usize >= MAX_TOUCHES {
             continue;
         }
-        let x = (((point[0] & 0x0F) as u16) << 8) | point[1] as u16;
-        let y = (((point[2] & 0x0F) as u16) << 8) | point[3] as u16;
-        frame.points[valid] = TouchPoint {
-            id,
-            event,
-            x: x.min(PANEL_W - 1),
-            y: y.min(PANEL_H - 1),
-            pressure: point[4],
-            area: point[5] >> 4,
-        };
-        valid += 1;
+        let x = (((p0 & 0x0F) as u16) << 8) | p1 as u16;
+        let y = (((p2 & 0x0F) as u16) << 8) | p3 as u16;
+        if let Some(dst) = frame.points.get_mut(valid) {
+            *dst = TouchPoint {
+                id,
+                event,
+                x: x.min(PANEL_W - 1),
+                y: y.min(PANEL_H - 1),
+                pressure: p4,
+                area: p5 >> 4,
+            };
+            valid += 1;
+        }
     }
     frame.count = valid as u8;
     *out = frame;
@@ -355,17 +384,19 @@ pub struct BatteryReading {
 /// Decode CW2015 registers `0x02..=0x0A` (9 bytes: VCELL_H, VCELL_L, SOC_H, SOC_L, ..., MODE).
 /// VCELL is a 14-bit big-endian value with `305 uV` LSB (`adc * 305 / 1000` mV).
 pub fn cw2015_decode_regs(regs: &[u8]) -> Option<BatteryReading> {
-    if regs.len() < 9 {
-        return None;
-    }
-    let adc_14 = (((regs[0] & 0x3F) as u32) << 8) | (regs[1] as u32);
+    let r0 = *regs.first()?;
+    let r1 = *regs.get(1)?;
+    let r2 = *regs.get(2)?;
+    let r3 = *regs.get(3)?;
+    let r8 = *regs.get(8)?;
+    let adc_14 = (((r0 & 0x3F) as u32) << 8) | (r1 as u32);
     if adc_14 == 0 {
         return None;
     }
     let voltage_mv = ((adc_14 * 305 + 500) / 1000) as u16;
-    let soc_percent = regs[2].min(100);
-    let soc_frac_256 = regs[3];
-    let asleep = u8::from((regs[8] & 0xC0) == 0xC0);
+    let soc_percent = r2.min(100);
+    let soc_frac_256 = r3;
+    let asleep = u8::from((r8 & 0xC0) == 0xC0);
     Some(BatteryReading {
         voltage_mv,
         soc_percent,
@@ -427,10 +458,20 @@ pub unsafe extern "C" fn g510_crc32(buf: *const u8, len: usize) -> u32 {
     nbl_crc32(core::slice::from_raw_parts(buf, len))
 }
 
+fn write_bytes_at(dst: &mut [u8], off: usize, src: &[u8]) {
+    if let Some(end) = off.checked_add(src.len()) {
+        if let Some(slot) = dst.get_mut(off..end) {
+            for (d, s) in slot.iter_mut().zip(src.iter()) {
+                *d = *s;
+            }
+        }
+    }
+}
+
 /// Fill a 4096-byte `NEGRBLOG` superblock identical to `op10tool::bootlog::superblock()`.
 pub fn build_negrblog_superblock(out: &mut [u8; NBL_BLOCK]) {
     out.fill(0);
-    out[..8].copy_from_slice(b"NEGRBLOG");
+    write_bytes_at(out, 0, b"NEGRBLOG");
     let fields = [
         1u32,
         NBL_SUPER_SLOTS,
@@ -440,10 +481,10 @@ pub fn build_negrblog_superblock(out: &mut [u8; NBL_BLOCK]) {
         NBL_FROM_END,
     ];
     for (i, v) in fields.iter().enumerate() {
-        out[8 + 4 * i..12 + 4 * i].copy_from_slice(&v.to_le_bytes());
+        write_bytes_at(out, 8 + 4 * i, &v.to_le_bytes());
     }
-    let crc = nbl_crc32(&out[..32]);
-    out[32..36].copy_from_slice(&crc.to_le_bytes());
+    let crc = out.get(..32).map(nbl_crc32).unwrap_or(0);
+    write_bytes_at(out, 32, &crc.to_le_bytes());
 }
 
 #[no_mangle]
@@ -464,14 +505,26 @@ pub extern "C" fn g510_bootlog_slot_lba(area_first_lba: u64, slot_index: u32) ->
     area_first_lba + block_4k * 8
 }
 
-fn copy_cstr_field(dst: &mut [u8], src: &[u8]) {
-    if dst.is_empty() {
+fn copy_cstr_field(dst: &mut [u8], off: usize, max_field: usize, src: &[u8]) {
+    let Some(end) = off.checked_add(max_field) else {
         return;
+    };
+    let Some(field) = dst.get_mut(off..end) else {
+        return;
+    };
+    let Some(max_copy) = field.len().checked_sub(1) else {
+        return;
+    };
+    let nul_pos = src.iter().position(|&c| c == 0).unwrap_or(src.len());
+    let n = nul_pos.min(max_copy);
+    if let (Some(df), Some(sf)) = (field.get_mut(..n), src.get(..n)) {
+        for (d, s) in df.iter_mut().zip(sf.iter()) {
+            *d = *s;
+        }
     }
-    let end = src.iter().position(|&c| c == 0).unwrap_or(src.len());
-    let n = end.min(dst.len() - 1);
-    dst[..n].copy_from_slice(&src[..n]);
-    dst[n] = 0;
+    if let Some(term) = field.get_mut(n) {
+        *term = 0;
+    }
 }
 
 /// Build a 4096-byte `NEGRBOOT` slot header (`SLOT_LEN = 1932`, CRC-32 at `1928..1932`)
@@ -490,27 +543,27 @@ pub fn build_negrboot_slot_header(
     end_reason: &[u8],
 ) {
     out.fill(0);
-    out[0..8].copy_from_slice(b"NEGRBOOT");
-    out[8..12].copy_from_slice(&1u32.to_le_bytes());
-    out[12..16].copy_from_slice(&(NBL_SLOT_HEADER_LEN as u32).to_le_bytes());
-    out[16..24].copy_from_slice(&boot_counter.to_le_bytes());
-    out[24..28].copy_from_slice(&state.to_le_bytes());
-    out[28..32].copy_from_slice(&flags.to_le_bytes());
-    out[32..36].copy_from_slice(&NBL_RING_BYTES.to_le_bytes());
-    out[36..40].copy_from_slice(&1u32.to_le_bytes());
-    out[40..48].copy_from_slice(&total_bytes.to_le_bytes());
-    out[48..56].copy_from_slice(&flush_seq.to_le_bytes());
-    out[72..80].copy_from_slice(&last_up_ms.to_le_bytes());
+    write_bytes_at(out, 0, b"NEGRBOOT");
+    write_bytes_at(out, 8, &1u32.to_le_bytes());
+    write_bytes_at(out, 12, &(NBL_SLOT_HEADER_LEN as u32).to_le_bytes());
+    write_bytes_at(out, 16, &boot_counter.to_le_bytes());
+    write_bytes_at(out, 24, &state.to_le_bytes());
+    write_bytes_at(out, 28, &flags.to_le_bytes());
+    write_bytes_at(out, 32, &NBL_RING_BYTES.to_le_bytes());
+    write_bytes_at(out, 36, &1u32.to_le_bytes());
+    write_bytes_at(out, 40, &total_bytes.to_le_bytes());
+    write_bytes_at(out, 48, &flush_seq.to_le_bytes());
+    write_bytes_at(out, 72, &last_up_ms.to_le_bytes());
     if state >= 2 {
-        out[88..96].copy_from_slice(&last_up_ms.to_le_bytes());
+        write_bytes_at(out, 88, &last_up_ms.to_le_bytes());
     }
-    copy_cstr_field(&mut out[96..136], b"G510-MT6765G-OPENMAPPLE");
-    copy_cstr_field(&mut out[136..392], kversion);
-    copy_cstr_field(&mut out[392..1416], bootargs);
-    copy_cstr_field(&mut out[1416..1672], pon_summary);
-    copy_cstr_field(&mut out[1672..1928], end_reason);
-    let crc = nbl_crc32(&out[..NBL_SLOT_HEADER_LEN - 4]);
-    out[NBL_SLOT_HEADER_LEN - 4..NBL_SLOT_HEADER_LEN].copy_from_slice(&crc.to_le_bytes());
+    copy_cstr_field(out, 96, 40, b"G510-MT6765G-OPENMAPPLE");
+    copy_cstr_field(out, 136, 256, kversion);
+    copy_cstr_field(out, 392, 1024, bootargs);
+    copy_cstr_field(out, 1416, 256, pon_summary);
+    copy_cstr_field(out, 1672, 256, end_reason);
+    let crc = out.get(..NBL_SLOT_HEADER_LEN - 4).map(nbl_crc32).unwrap_or(0);
+    write_bytes_at(out, NBL_SLOT_HEADER_LEN - 4, &crc.to_le_bytes());
 }
 
 unsafe fn cstr_bytes<'a>(p: *const i8, max: usize) -> &'a [u8] {
@@ -519,7 +572,7 @@ unsafe fn cstr_bytes<'a>(p: *const i8, max: usize) -> &'a [u8] {
     }
     let raw = core::slice::from_raw_parts(p as *const u8, max);
     let n = raw.iter().position(|&b| b == 0).unwrap_or(max);
-    &raw[..n]
+    raw.get(..n).unwrap_or(raw)
 }
 
 #[no_mangle]

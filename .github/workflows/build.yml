@@ -81,6 +81,11 @@ jobs:
           name: angelica-loader-and-tools
           path: out/loader
 
+      - name: Install Rust target for #![no_std] Mach-O libg510_hw.a
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
       - name: Select Xcode with DriverKit iig
         id: xcode
         run: |
@@ -168,6 +173,19 @@ jobs:
 
           # Apply G510 / MT6765G (8x Cortex-A53 ARMv8.0-A, GICR 0x0c100000, FB 0x7e250000 stride=2944) adaptations
           bash kernel/mediatek/mt6765/apply-g510-xnu.sh "$DXB/xnu"
+          mkdir -p "$DXB/fakeroot/usr/local/lib/kernel"
+          rustc --edition 2021 --crate-type lib --emit=obj -O \
+            -C relocation-model=pic -C panic=abort \
+            --target aarch64-apple-darwin -C target-cpu=cortex-a53+crc+crypto \
+            drivers/g510-hw/src/lib.rs -o "$DXB/fakeroot/usr/local/lib/kernel/g510_hw.o"
+          xcrun nm -u "$DXB/fakeroot/usr/local/lib/kernel/g510_hw.o"
+          if xcrun nm -u "$DXB/fakeroot/usr/local/lib/kernel/g510_hw.o" | grep -q "panicking"; then
+            echo "ERROR: unexpected core::panicking symbol in g510_hw.o" >&2
+            exit 1
+          fi
+          xcrun libtool -static -o "$DXB/fakeroot/usr/local/lib/kernel/libg510_hw.a" \
+            "$DXB/fakeroot/usr/local/lib/kernel/g510_hw.o"
+          rm -f "$DXB/fakeroot/usr/local/lib/kernel/g510_hw.o"
           if [ "$PAGE_GRANULE" = "16K" ]; then
             export RC_NONARCH_CFLAGS="-ffile-prefix-map=$DXB=/openmapple -Wno-error -DANGELICA_FORCE_16K=1"
           else
