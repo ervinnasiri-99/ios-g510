@@ -223,10 +223,10 @@ new_ec_fb = (
     "\tvolatile uint32_t *hdr = (volatile uint32_t *)base;\n"
     "\tvolatile uint8_t *data = base + 12u;\n"
     "\tconst uint32_t cap = 0x40000u - 12u;\n"
-    "\tuint32_t sig = hdr[0], start = hdr[1], size = hdr[2];\n"
-    "\tif (sig != 0x43474244u || start >= cap || size > cap) {\n"
+    "\tuint32_t sig = hdr[0], at = hdr[1], size = hdr[2];\n"
+    "\tif (sig != 0x43474244u || at >= cap || size > cap) {\n"
     "\t\thdr[0] = 0x43474244u;\n"
-    "\t\tstart = 0;\n"
+    "\t\tat = 0;\n"
     "\t\tsize = 0;\n"
     "\t}\n"
     "\tfor (int i = 0; i < len; i++) {\n"
@@ -234,22 +234,15 @@ new_ec_fb = (
     "\t\tif (ch == '\\0') {\n"
     "\t\t\tcontinue;\n"
     "\t\t}\n"
+    "\t\tdata[at] = (uint8_t)ch;\n"
+    "\t\tif (++at >= cap) {\n"
+    "\t\t\tat = 0;\n"
+    "\t\t}\n"
     "\t\tif (size < cap) {\n"
-    "\t\t\tuint32_t idx = start + size;\n"
-    "\t\t\tif (idx >= cap) {\n"
-    "\t\t\t\tidx -= cap;\n"
-    "\t\t\t}\n"
-    "\t\t\tdata[idx] = (uint8_t)ch;\n"
     "\t\t\tsize++;\n"
-    "\t\t} else {\n"
-    "\t\t\tdata[start] = (uint8_t)ch;\n"
-    "\t\t\tstart++;\n"
-    "\t\t\tif (start >= cap) {\n"
-    "\t\t\t\tstart = 0;\n"
-    "\t\t\t}\n"
     "\t\t}\n"
     "\t}\n"
-    "\thdr[1] = start;\n"
+    "\thdr[1] = at;\n"
     "\thdr[2] = size;\n"
     "\t__asm__ volatile(\"dsb sy\" ::: \"memory\");\n"
     "}"
@@ -725,6 +718,48 @@ new_usb_start = (
     "}\n"
     "#endif /* ARM64_BOARD_CONFIG_MT6781 */"
 )
+old_dev_desc = "\t0x09, 0x12, 0x02, 0x00, 0x00, 0x01, 1, 2, 3, 1,"
+new_dev_desc = "\t0x09, 0x12, 0x02, 0x00, 0x01, 0x01, 1, 2, 3, 1,"
+old_ms_compat = (
+    "static const uint8_t vl_ms_compat_id[40] = {\n"
+    "\t40, 0, 0, 0, 0x00, 0x01, 0x04, 0x00, 1, 0, 0, 0, 0, 0, 0, 0,    /* header: length, bcd 1.00, index 4, 1 function */\n"
+    "\t0, 1, 'M', 'T', 'P', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,   /* interface 0: \"MTP\" */\n"
+    "};"
+)
+new_ms_compat = old_ms_compat + (
+    "\nstatic const uint8_t vl_ms_winusb_compat_id[40] = {\n"
+    "\t40, 0, 0, 0, 0x00, 0x01, 0x04, 0x00, 1, 0, 0, 0, 0, 0, 0, 0,    /* header: length, bcd 1.00, index 4, 1 function */\n"
+    "\t0, 1, 'W', 'I', 'N', 'U', 'S', 'B', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,\n"
+    "};"
+)
+old_vl_str0 = (
+    "\tif (idx == 0) {\n"
+    "\t\tout[0] = 4; out[1] = 3; out[2] = 0x09; out[3] = 0x04;   /* en-US */\n"
+    "\t\treturn 4;\n"
+    "\t}"
+)
+new_vl_str0 = (
+    "\tif (idx == 0) {\n"
+    "\t\tout[0] = 4; out[1] = 3; out[2] = 0x09; out[3] = 0x04;   /* en-US */\n"
+    "\t\treturn 4;\n"
+    "\t}\n"
+    "\tif (idx == 0xee) {\n"
+    "\t\tmemcpy(out, vl_ms_os_string, sizeof(vl_ms_os_string));\n"
+    "\t\treturn sizeof(vl_ms_os_string);\n"
+    "\t}"
+)
+old_vl_ms_req = (
+    "\t} else if (kind == 0x40 && type == 0xc0 && req == VL_MS_VENDOR && std && index == 4) {\n"
+    "\t\tdata = vl_ms_compat_id; n = sizeof(vl_ms_compat_id);   /* Windows: interface 0 is MTP */"
+)
+new_vl_ms_req = (
+    "\t} else if (kind == 0x40 && type == 0xc0 && req == VL_MS_VENDOR && index == 4) {\n"
+    "\t\tdata = std ? vl_ms_compat_id : vl_ms_winusb_compat_id; n = sizeof(vl_ms_compat_id);"
+)
+assert old_dev_desc in utxt, "usb_link.c vl_dev_desc not matched"
+assert old_ms_compat in utxt, "usb_link.c vl_ms_compat_id not matched"
+assert old_vl_str0 in utxt, "usb_link.c vl_string idx 0 not matched"
+assert old_vl_ms_req in utxt, "usb_link.c VL_MS_VENDOR compat_id not matched"
 assert old_vl_tool in utxt, "usb_link.c vl_tool_set not matched"
 assert old_vf_rst in utxt, "usb_link.c vf_reset_all not matched"
 assert old_setcfg_prt in utxt, "usb_link.c setcfg printf not matched"
@@ -733,7 +768,11 @@ assert old_vl_rx_cmd in utxt, "usb_link.c vl_rx not matched"
 assert old_vl_thread_full in utxt, "usb_link.c vl_thread not matched"
 assert old_usb_start in utxt, "usb_link.c usblink_start not matched"
 utxt = (
-    utxt.replace(old_vl_tool, new_vl_tool, 1)
+    utxt.replace(old_dev_desc, new_dev_desc, 1)
+    .replace(old_ms_compat, new_ms_compat, 1)
+    .replace(old_vl_str0, new_vl_str0, 1)
+    .replace(old_vl_ms_req, new_vl_ms_req, 1)
+    .replace(old_vl_tool, new_vl_tool, 1)
     .replace(old_vf_rst, new_vf_rst, 1)
     .replace(old_setcfg_prt, new_setcfg_prt, 1)
     .replace(old_mappled_out, new_mappled_out, 1)

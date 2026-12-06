@@ -268,6 +268,15 @@ new_vol = """static int volume_down_held(const char *what)
 
 assert old_vol in ltxt, "volume_down_held block not matched in mtkloader.c"
 ltxt = ltxt.replace(old_vol, new_vol, 1)
+
+old_plog_rst = "\t}\n\n\tplog_reset();\n#if UFS_PROBE && SOC_IS_MT6781"
+new_plog_rst = "\t}\n\n\t/* G510: preserve prior XNU console-ramoops-0 when booting Android */\n#if UFS_PROBE && SOC_IS_MT6781"
+old_boot_choice = "\tif (!boot_choice()) {\n\t\tchain_android();\n\t}"
+new_boot_choice = "\tif (!boot_choice()) {\n\t\tchain_android();\n\t}\n\tplog_reset();"
+assert old_plog_rst in ltxt, "plog_reset anchor not matched in mtkloader.c"
+assert old_boot_choice in ltxt, "boot_choice anchor not matched in mtkloader.c"
+ltxt = ltxt.replace(old_plog_rst, new_plog_rst, 1).replace(old_boot_choice, new_boot_choice, 1)
+
 open(p_ldr, "w", encoding="utf-8").write(ltxt)
 PY
 
