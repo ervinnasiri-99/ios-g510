@@ -22,6 +22,15 @@ on:
         options:
           - "4K"
           - "16K"
+      macos_runner:
+        description: "GitHub-hosted macOS runner label"
+        required: false
+        default: "macos-26-intel"
+        type: choice
+        options:
+          - "macos-26-intel"
+          - "macos-15-intel"
+          - "macos-latest"
 
 permissions:
   contents: read
@@ -69,7 +78,7 @@ jobs:
 
   xnu-kernel:
     name: XNU Kernel & Payload (macOS Xcode)
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos_runner || 'macos-26-intel' }}
     needs: loader-and-tools
     steps:
       - name: Checkout ios-angelica
@@ -118,8 +127,8 @@ jobs:
             work/dxb/fakeroot
             work/dxb/venv
             work/kdk-cache
-          key: dxb-macos-latest-13.5-v3
-          restore-keys: dxb-macos-latest-13.5-v2
+          key: dxb-macos-${{ runner.arch }}-13.5-v3
+          restore-keys: dxb-macos-${{ runner.arch }}-13.5-
 
       - name: Install or restore Kernel Debug Kit 13.5 (22G74)
         run: |
@@ -233,7 +242,7 @@ jobs:
             work/dxb/fakeroot
             work/dxb/venv
             work/kdk-cache
-          key: dxb-macos-latest-13.5-v3
+          key: dxb-macos-${{ runner.arch }}-13.5-v3
 
       - name: Upload XNU build log (always)
         if: always()

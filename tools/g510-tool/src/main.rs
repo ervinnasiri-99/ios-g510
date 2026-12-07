@@ -13,13 +13,14 @@
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
+use flate2::read::GzDecoder;
 use flate2::write::DeflateEncoder;
 use flate2::Compression;
 use object::{Object, ObjectSymbol};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::{Write as IoWrite};
+use std::io::{Read as IoRead, Write as IoWrite};
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -159,6 +160,9 @@ enum Cmd {
         mtkloader_image: PathBuf,
         xnup_bin: PathBuf,
         out_boot: PathBuf,
+        /// Optional host `~/.android/adbkey.pub` to inject Magisk `overlay.d` zero-touch ADB, root (`uid 2000`), and Setup Wizard skip into Android ramdisk
+        #[arg(long = "dev-adb-key")]
+        dev_adb_key: Option<PathBuf>,
     },
     /// Inspect an Android boot.img v2 header and sizes
     BootInfo {
@@ -953,12 +957,266 @@ fn cmd_boot_pack(stock: &Path, shim: &Path, xnu: &Path, out_path: &Path) -> Resu
     Ok(())
 }
 
+fn gzip_inflate(input: &[u8]) -> Result<Vec<u8>> {
+    let mut dec = GzDecoder::new(input);
+    let mut out = Vec::new();
+    dec.read_to_end(&mut out)
+        .context("decompress gzip ramdisk")?;
+    Ok(out)
+}
+
+fn append_cpio_newc(out: &mut Vec<u8>, ino: u32, mode: u32, nlink: u32, name: &str, data: &[u8]) {
+    let namesize = name.len() + 1;
+    let header = format!(
+        "070701{:08X}{:08X}{:08X}{:08X}{:08X}{:08X}{:08X}{:08X}{:08X}{:08X}{:08X}{:08X}{:08X}",
+        ino,
+        mode,
+        0u32,
+        0u32,
+        nlink,
+        0u32,
+        data.len() as u32,
+        0u32,
+        0u32,
+        0u32,
+        0u32,
+        namesize as u32,
+        0u32
+    );
+    out.extend_from_slice(header.as_bytes());
+    out.extend_from_slice(name.as_bytes());
+    out.push(0);
+    while out.len() % 4 != 0 {
+        out.push(0);
+    }
+    out.extend_from_slice(data);
+    while out.len() % 4 != 0 {
+        out.push(0);
+    }
+}
+
+fn sanitize_adb_pub_key(raw: &str) -> Result<String> {
+    let cleaned = raw.replace('\r', "");
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        bail!("dev ADB public key is empty");
+    }
+    for &b in trimmed.as_bytes() {
+        if b == 0 || b == b'\'' || b == b'`' || (b < 0x20 && b != b'\n' && b != b'\t') || b > 0x7e {
+            bail!("dev ADB public key contains unsupported control/quote/non-ASCII byte {b:#04x}");
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
+fn inject_magisk_dev_adb_overlay(ramdisk_gz: &[u8], adb_pub_raw: &str) -> Result<Vec<u8>> {
+    let adb_pub = sanitize_adb_pub_key(adb_pub_raw)?;
+    let cpio = gzip_inflate(ramdisk_gz)?;
+    if cpio.len() < 110 || (&cpio[..6] != b"070701" && &cpio[..6] != b"070702") {
+        bail!("ramdisk is not a newc cpio archive");
+    }
+
+    let mut out_cpio = Vec::with_capacity(cpio.len() + 4096);
+    let mut off = 0usize;
+    let mut found_trailer = false;
+    let mut has_overlay_d = false;
+    let mut has_overlay_sbin = false;
+    let mut max_ino = 1u32;
+
+    while off + 110 <= cpio.len() {
+        let magic = &cpio[off..off + 6];
+        if magic != b"070701" && magic != b"070702" {
+            bail!("corrupt newc cpio header at offset {off:#x}");
+        }
+        let ino = u32::from_str_radix(
+            std::str::from_utf8(&cpio[off + 6..off + 14]).context("cpio ino utf8")?,
+            16,
+        )
+        .context("parse cpio ino")?;
+        let filesize = u32::from_str_radix(
+            std::str::from_utf8(&cpio[off + 54..off + 62]).context("cpio filesize utf8")?,
+            16,
+        )
+        .context("parse cpio filesize")? as usize;
+        let namesize = u32::from_str_radix(
+            std::str::from_utf8(&cpio[off + 94..off + 102]).context("cpio namesize utf8")?,
+            16,
+        )
+        .context("parse cpio namesize")? as usize;
+
+        if namesize == 0 || off + 110 + namesize > cpio.len() {
+            bail!("invalid cpio namesize {namesize} at {off:#x}");
+        }
+        let name = &cpio[off + 110..off + 110 + namesize - 1];
+        let data_off = align_up(off + 110 + namesize, 4);
+        let next_off = align_up(
+            data_off
+                .checked_add(filesize)
+                .ok_or_else(|| anyhow::anyhow!("cpio size overflow at {off:#x}"))?,
+            4,
+        );
+        if next_off > cpio.len() && data_off + filesize > cpio.len() {
+            bail!("truncated cpio entry '{}' at {off:#x}", String::from_utf8_lossy(name));
+        }
+
+        if name == b"TRAILER!!!" {
+            found_trailer = true;
+            break;
+        }
+        max_ino = max_ino.max(ino);
+        if name == b"overlay.d" {
+            has_overlay_d = true;
+        } else if name == b"overlay.d/sbin" {
+            has_overlay_sbin = true;
+        }
+
+        if name != b"overlay.d/g510dev.rc" && name != b"overlay.d/sbin/g510dev.sh" {
+            let copy_end = next_off.min(cpio.len());
+            out_cpio.extend_from_slice(&cpio[off..copy_end]);
+            while out_cpio.len() % 4 != 0 {
+                out_cpio.push(0);
+            }
+        }
+        off = next_off;
+    }
+
+    if !found_trailer {
+        bail!("cpio ramdisk missing TRAILER!!!");
+    }
+
+    let mut next_ino = max_ino.saturating_add(1).max(0x4751_0001);
+    if !has_overlay_d {
+        append_cpio_newc(&mut out_cpio, next_ino, 0o040750, 2, "overlay.d", &[]);
+        next_ino = next_ino.saturating_add(1);
+    }
+    if !has_overlay_sbin {
+        append_cpio_newc(&mut out_cpio, next_ino, 0o040750, 2, "overlay.d/sbin", &[]);
+        next_ino = next_ino.saturating_add(1);
+    }
+
+    let rc_script = concat!(
+        "\non init\n",
+        "    start g510_init\n\n",
+        "on nonencrypted\n",
+        "    start g510_early\n\n",
+        "on property:vold.decrypt=trigger_restart_framework\n",
+        "    start g510_early\n\n",
+        "on property:sys.boot_completed=1\n",
+        "    start g510_boot\n\n",
+        "service g510_init /system/bin/sh ${MAGISKTMP}/g510dev.sh init ${MAGISKTMP}\n",
+        "    user root\n",
+        "    group root\n",
+        "    seclabel u:r:magisk:s0\n",
+        "    oneshot\n",
+        "    disabled\n\n",
+        "service g510_early /system/bin/sh ${MAGISKTMP}/g510dev.sh early ${MAGISKTMP}\n",
+        "    user root\n",
+        "    group root\n",
+        "    seclabel u:r:magisk:s0\n",
+        "    oneshot\n",
+        "    disabled\n\n",
+        "service g510_boot /system/bin/sh ${MAGISKTMP}/g510dev.sh boot ${MAGISKTMP}\n",
+        "    user root\n",
+        "    group root\n",
+        "    seclabel u:r:magisk:s0\n",
+        "    oneshot\n",
+        "    disabled\n"
+    );
+
+    let sh_script = format!(
+        "#!/system/bin/sh\n\
+STAGE=\"$1\"\n\
+MTMP=\"$2\"\n\
+\n\
+apply_keys_and_su() {{\n\
+    mkdir -p /data/misc/adb\n\
+    chmod 2750 /data/misc/adb\n\
+    chown 1000:2000 /data/misc/adb\n\
+    cat << 'EOF_G510_ADBKEY' > /data/misc/adb/adb_keys\n\
+{adb_pub}\n\
+EOF_G510_ADBKEY\n\
+    chmod 0640 /data/misc/adb/adb_keys\n\
+    chown 1000:2000 /data/misc/adb/adb_keys\n\
+    restorecon -R /data/misc/adb 2>/dev/null || chcon u:object_r:adb_keys_file:s0 /data/misc/adb/adb_keys 2>/dev/null\n\
+\n\
+    mkdir -p /data/adb\n\
+    chmod 0700 /data/adb\n\
+    if [ -x \"$MTMP/magisk\" ]; then\n\
+        \"$MTMP/magisk\" --sqlite \"CREATE TABLE IF NOT EXISTS policies (uid INT, policy INT, until INT, logging INT, notification INT, PRIMARY KEY(uid)); REPLACE INTO policies (uid, policy, until, logging, notification) VALUES (2000, 2, 0, 1, 0);\" 2>/dev/null\n\
+    fi\n\
+}}\n\
+\n\
+if [ \"$STAGE\" = \"init\" ]; then\n\
+    if [ -x \"$MTMP/magisk\" ]; then\n\
+        \"$MTMP/magisk\" resetprop ro.debuggable 1 2>/dev/null\n\
+        \"$MTMP/magisk\" resetprop ro.adb.secure 0 2>/dev/null\n\
+    fi\n\
+    exit 0\n\
+fi\n\
+\n\
+if [ \"$STAGE\" = \"early\" ]; then\n\
+    apply_keys_and_su\n\
+    if [ -x \"$MTMP/magisk\" ]; then\n\
+        \"$MTMP/magisk\" resetprop ro.debuggable 1 2>/dev/null\n\
+        \"$MTMP/magisk\" resetprop ro.adb.secure 0 2>/dev/null\n\
+        \"$MTMP/magisk\" resetprop persist.sys.usb.config mtp,adb 2>/dev/null\n\
+    fi\n\
+    setprop persist.sys.usb.config mtp,adb\n\
+    setprop sys.usb.config mtp,adb\n\
+    start adbd\n\
+    exit 0\n\
+fi\n\
+\n\
+if [ \"$STAGE\" = \"boot\" ]; then\n\
+    apply_keys_and_su\n\
+    i=0\n\
+    while [ \"$i\" -lt 25 ]; do\n\
+        if settings get global adb_enabled >/dev/null 2>&1; then\n\
+            break\n\
+        fi\n\
+        sleep 1\n\
+        i=$((i + 1))\n\
+    done\n\
+    settings put global adb_enabled 1\n\
+    settings put global development_settings_enabled 1\n\
+    settings put global stay_on_while_plugged_in 7\n\
+    if [ \"$(settings get secure user_setup_complete 2>/dev/null)\" != \"1\" ]; then\n\
+        settings put global device_provisioned 1\n\
+        settings put secure user_setup_complete 1\n\
+        pm disable-user --user 0 com.google.android.setupwizard 2>/dev/null\n\
+        pm disable com.google.android.setupwizard 2>/dev/null\n\
+        pm disable-user --user 0 com.android.provision 2>/dev/null\n\
+        pm disable com.android.provision 2>/dev/null\n\
+        am start -a android.intent.action.MAIN -c android.intent.category.HOME 2>/dev/null\n\
+    fi\n\
+    setprop persist.sys.usb.config mtp,adb\n\
+    setprop sys.usb.config mtp,adb\n\
+    start adbd\n\
+fi\n"
+    );
+
+    append_cpio_newc(&mut out_cpio, next_ino, 0o100644, 1, "overlay.d/g510dev.rc", rc_script.as_bytes());
+    next_ino = next_ino.saturating_add(1);
+    append_cpio_newc(
+        &mut out_cpio,
+        next_ino,
+        0o100750,
+        1,
+        "overlay.d/sbin/g510dev.sh",
+        sh_script.as_bytes(),
+    );
+    append_cpio_newc(&mut out_cpio, 0, 0, 1, "TRAILER!!!", &[]);
+
+    gzip_deflate(&out_cpio)
+}
+
 fn cmd_boot_chain(
     stock: &Path,
     android_image: &Path,
     loader: &Path,
     xnup_path: &Path,
     out_path: &Path,
+    dev_adb_key: Option<&Path>,
 ) -> Result<()> {
     let raw = fs::read(stock)?;
     let android = fs::read(android_image)?;
@@ -995,6 +1253,11 @@ fn cmd_boot_chain(
 
     let mut b = parse_boot_v2(&raw)?;
     b.parts[0] = gzip_deflate(&blob)?;
+    if let Some(key_path) = dev_adb_key {
+        let key_text = fs::read_to_string(key_path)
+            .with_context(|| format!("read dev ADB public key {}", key_path.display()))?;
+        b.parts[1] = inject_magisk_dev_adb_overlay(&b.parts[1], &key_text)?;
+    }
     let out = assemble_boot_v2(&b)?;
     if let Some(parent) = out_path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -1016,6 +1279,12 @@ fn cmd_boot_chain(
         xnup.len(),
         b.parts[0].len()
     );
+    if dev_adb_key.is_some() {
+        println!(
+            "  dev-adb overlay : injected overlay.d/g510dev.rc + overlay.d/sbin/g510dev.sh (ramdisk_gz={} B)",
+            b.parts[1].len()
+        );
+    }
     Ok(())
 }
 
@@ -1251,8 +1520,22 @@ fn main() {
         Cmd::BootPack { stock_boot, shim_gz, xnu_bin, out_boot } => {
             cmd_boot_pack(&stock_boot, &shim_gz, &xnu_bin, &out_boot)
         }
-        Cmd::BootChain { stock_boot, android_image, mtkloader_image, xnup_bin, out_boot } => {
-            cmd_boot_chain(&stock_boot, &android_image, &mtkloader_image, &xnup_bin, &out_boot)
+        Cmd::BootChain {
+            stock_boot,
+            android_image,
+            mtkloader_image,
+            xnup_bin,
+            out_boot,
+            dev_adb_key,
+        } => {
+            cmd_boot_chain(
+                &stock_boot,
+                &android_image,
+                &mtkloader_image,
+                &xnup_bin,
+                &out_boot,
+                dev_adb_key.as_deref(),
+            )
         }
         Cmd::BootInfo { boot_img } => cmd_boot_info(&boot_img),
         Cmd::EmmcLog { dump_bin } => cmd_emmc_log(&dump_bin),
@@ -1300,5 +1583,46 @@ mod tests {
         let line = "      lr: 0xfffffff007a1b2c4  fp: 0xffffffe000123450";
         let hits = parse_hex_addrs_in_line(line);
         assert_eq!(hits, vec![0xffff_fff0_07a1_b2c4]);
+    }
+
+    #[test]
+    fn magisk_dev_adb_overlay_roundtrips_cpio() {
+        let mut base = Vec::new();
+        append_cpio_newc(&mut base, 1, 0o040755, 2, "overlay.d", &[]);
+        append_cpio_newc(&mut base, 2, 0o100755, 1, "init", b"magiskinit");
+        append_cpio_newc(&mut base, 0, 0, 1, "TRAILER!!!", &[]);
+        let gz0 = gzip_deflate(&base).expect("gzip base cpio");
+
+        let pub_key = "QAAAAMockTestKeyData== user@host\r\n";
+        let gz1 = inject_magisk_dev_adb_overlay(&gz0, pub_key).expect("first inject");
+        let gz2 = inject_magisk_dev_adb_overlay(&gz1, pub_key).expect("idempotent second inject");
+        let raw = gzip_inflate(&gz2).expect("inflate final cpio");
+
+        let mut off = 0usize;
+        let mut names = Vec::new();
+        let mut sh_body = String::new();
+        while off + 110 <= raw.len() {
+            let ns = u32::from_str_radix(std::str::from_utf8(&raw[off + 94..off + 102]).unwrap(), 16).unwrap() as usize;
+            let fs = u32::from_str_radix(std::str::from_utf8(&raw[off + 54..off + 62]).unwrap(), 16).unwrap() as usize;
+            let name = std::str::from_utf8(&raw[off + 110..off + 110 + ns - 1]).unwrap().to_string();
+            let doff = align_up(off + 110 + ns, 4);
+            if name == "overlay.d/sbin/g510dev.sh" {
+                sh_body = String::from_utf8(raw[doff..doff + fs].to_vec()).unwrap();
+            }
+            names.push(name.clone());
+            off = align_up(doff + fs, 4);
+            if name == "TRAILER!!!" {
+                break;
+            }
+        }
+
+        assert_eq!(names.iter().filter(|n| n.as_str() == "overlay.d").count(), 1);
+        assert_eq!(names.iter().filter(|n| n.as_str() == "overlay.d/sbin").count(), 1);
+        assert_eq!(names.iter().filter(|n| n.as_str() == "overlay.d/g510dev.rc").count(), 1);
+        assert_eq!(names.iter().filter(|n| n.as_str() == "overlay.d/sbin/g510dev.sh").count(), 1);
+        assert_eq!(names.last().map(String::as_str), Some("TRAILER!!!"));
+        assert!(!sh_body.contains('\r'));
+        assert!(sh_body.contains("QAAAAMockTestKeyData== user@host"));
+        assert!(sh_body.contains("VALUES (2000, 2, 0, 1, 0)"));
     }
 }
