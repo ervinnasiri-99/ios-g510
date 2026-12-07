@@ -13,6 +13,7 @@ cp "$SCRIPT_DIR/../../../drivers/g510-hw/include/g510_hw.h" "$XNU_DIR/bsd/dev/g5
 cp "$SCRIPT_DIR/g510_msdc.c" "$XNU_DIR/bsd/dev/g510_msdc.c"
 cp "$SCRIPT_DIR/g510_bootlog.c" "$XNU_DIR/bsd/dev/g510_bootlog.c"
 cp "$SCRIPT_DIR/g510_usb_panic.c" "$XNU_DIR/bsd/dev/g510_usb_panic.c"
+cp "$SCRIPT_DIR/g510_rootfs_prep.c" "$XNU_DIR/bsd/dev/g510_rootfs_prep.c"
 
 echo "== Retargeting MT6765G XNU tree to G510 (FB 0x7e250000, L2 0x7e200000, live 4 GiB DRAM holes) =="
 
@@ -64,7 +65,7 @@ avm.write_text(atxt.replace(old_holes, new_holes, 1), encoding="utf-8")
 bsd_files = xnu / "bsd/conf/files"
 bftxt = bsd_files.read_text(encoding="utf-8")
 old_usb_entry = "bsd/dev/usb_link.c\t\t\tstandard"
-new_usb_entries = old_usb_entry + "\nbsd/dev/g510_msdc.c\t\t\tstandard\nbsd/dev/g510_bootlog.c\t\tstandard\nbsd/dev/g510_usb_panic.c\t\tstandard"
+new_usb_entries = old_usb_entry + "\nbsd/dev/g510_msdc.c\t\t\tstandard\nbsd/dev/g510_bootlog.c\t\tstandard\nbsd/dev/g510_usb_panic.c\t\tstandard\nbsd/dev/g510_rootfs_prep.c\t\tstandard"
 assert old_usb_entry in bftxt, "bsd/conf/files missing usb_link.c entry"
 bsd_files.write_text(bftxt.replace(old_usb_entry, new_usb_entries, 1), encoding="utf-8")
 
@@ -781,4 +782,20 @@ utxt = (
     .replace(old_usb_start, new_usb_start, 1)
 )
 usbl.write_text(utxt, encoding="utf-8")
+
+# 13. Prepare spaced-1.0 rootfs for gpu=none in bsd/kern/bsd_init.c right before launchd
+binit = xnu / "bsd/kern/bsd_init.c"
+btxt = binit.read_text(encoding="utf-8")
+old_init = "\tload_init_program(p);"
+new_init = (
+    "#if defined(ARM64_BOARD_CONFIG_MT6781)\n"
+    "\t{\n"
+    "\t\textern void g510_rootfs_prep(void);\n"
+    "\t\tg510_rootfs_prep();\n"
+    "\t}\n"
+    "#endif\n"
+    "\tload_init_program(p);"
+)
+assert old_init in btxt, "bsd_init.c load_init_program(p) not matched"
+binit.write_text(btxt.replace(old_init, new_init, 1), encoding="utf-8")
 PY
