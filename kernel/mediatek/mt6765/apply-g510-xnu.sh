@@ -798,4 +798,35 @@ new_init = (
 )
 assert old_init in btxt, "bsd_init.c load_init_program(p) not matched"
 binit.write_text(btxt.replace(old_init, new_init, 1), encoding="utf-8")
+
+# 14. Fix MT6765G display/MDP MMIO map + guard MT6781 DSI DCS backlight / CCORR matrix + default CPU scaler
+mfb = xnu / "iokit/Kernel/arm/MappleFramebuffer.cpp"
+mfbtxt = mfb.read_text(encoding="utf-8")
+mfb_subs = [
+    ("#define SMI_LARB1_PA            0x14004000ull", "#define SMI_LARB1_PA            0x17010000ull"),
+    ("#define DISP_DSI0_PA            0x14013000ull", "#define DISP_DSI0_PA            0x14014000ull"),
+    ("#define DISP_CCORR0_PA          0x1400b000ull", "#define DISP_CCORR0_PA          0x14010000ull"),
+    ("#define DISP_RDMA0_PA           0x14007000ull", "#define DISP_RDMA0_PA           0x1400d000ull"),
+    ("#define DISP_RSZ0_PA            0x14008000ull", "#define DISP_RSZ0_PA            0x14015000ull"),
+    (
+        "AppleCLCD::dsiSendDcs(const uint8_t *b, uint32_t n, bool vbp, bool wait)\n{",
+        "AppleCLCD::dsiSendDcs(const uint8_t *b, uint32_t n, bool vbp, bool wait)\n{\n#if defined(MT6765_ANGELICA)\n\t(void)b; (void)n; (void)vbp; (void)wait;\n\treturn true;\n#endif",
+    ),
+    (
+        "AppleCLCD::setMatrix(uint32_t type, const uint64_t bits[9])\n{",
+        "AppleCLCD::setMatrix(uint32_t type, const uint64_t bits[9])\n{\n#if defined(MT6765_ANGELICA)\n\t(void)type; (void)bits;\n\treturn;\n#endif",
+    ),
+]
+for old_s, new_s in mfb_subs:
+    assert old_s in mfbtxt, f"MappleFramebuffer.cpp pattern not matched: {old_s!r}"
+    mfbtxt = mfbtxt.replace(old_s, new_s, 1)
+mfb.write_text(mfbtxt, encoding="utf-8")
+
+msc = xnu / "iokit/Kernel/arm/MTKScaler.cpp"
+if msc.exists():
+    msctxt = msc.read_text(encoding="utf-8")
+    old_msc = "AppleM2ScalerCSCDriver::start(IOService *provider)\n{\n\tint mode = 2;"
+    new_msc = "AppleM2ScalerCSCDriver::start(IOService *provider)\n{\n#if defined(MT6765_ANGELICA)\n\tint mode = 1;\n#else\n\tint mode = 2;\n#endif"
+    assert old_msc in msctxt, "MTKScaler.cpp default mode=2 not matched"
+    msc.write_text(msctxt.replace(old_msc, new_msc, 1), encoding="utf-8")
 PY
