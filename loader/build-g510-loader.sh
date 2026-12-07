@@ -230,25 +230,65 @@ old_vol = """static int volume_down_held(const char *what)
 \treturn 0;
 }"""
 
-new_vol = """static int volume_down_held(const char *what)
-{
-\tuint32_t run = 0;
-\tuint32_t idle1 = rd32(0x10010004ULL), idle2 = rd32(0x10010008ULL);
+new_vol = """#include "mtkpwrap.h"
+#define G510_MT6357_TOPSTATUS 0x024u
+#define G510_PMIC_VOLUP_MASK  (1u << 3)
 
-\tout("press Volume Down now for ");
-\tout(what);
-\tout(" (5 s), KP_MEM1=");
-\tout_hex(idle1);
-\tout("\\n");
-\tfb_rect(0, 560, PANEL_W, 180, 0xff102040u);
+static void g510_power_off(void)
+{
+\tuint16_t st = 0;
+\tout("poweroff: VOL+ pressed, shutting down via PSCI SYSTEM_OFF\\n");
+\tfb_rect(0, 560, PANEL_W, 240, 0xff201010u);
 \tfbc.scale = 2;
 \tfbc.x = 24;
-\tfbc.y = 600;
+\tfbc.y = 630;
+\tfbc.fg = 0xffffaa40u;
+\tfor (const char *c = "Powering off... (release VOL+)"; *c; c++)
+\t\tfbcon_putc(*c);
+\tfbc.scale = 1;
+\t/* Wait up to 1.5s for VOL+ release so held key does not re-trigger */
+\tfor (uint32_t i = 0; i < 30; i++) {
+\t\tif (!pwrap_read(G510_MT6357_TOPSTATUS, &st) || (st & G510_PMIC_VOLUP_MASK))
+\t\t\tbreak;
+\t\tdbg_delay_ms(50);
+\t}
+\twdt_disable();
+\tfb_rect(0, 0, PANEL_W, PANEL_H, 0xff000000u);
+\tfor (;;) {
+\t\tregister uint64_t x0 __asm__("x0") = 0x84000008ULL; /* PSCI_0_2_FN_SYSTEM_OFF */
+\t\t__asm__ volatile("dsb sy\\n\\tisb\\n\\tsmc #0" : "+r"(x0) :: "x1", "x2", "x3", "memory");
+\t\t__asm__ volatile("wfi");
+\t}
+}
+
+static int volume_down_held(const char *what)
+{
+\tuint32_t run_dn = 0, run_up = 0;
+\tuint32_t idle1 = rd32(0x10010004ULL), idle2 = rd32(0x10010008ULL);
+\tuint16_t idle_pmic = 0;
+\tint pmic_ok = pwrap_read(G510_MT6357_TOPSTATUS, &idle_pmic) && (idle_pmic & G510_PMIC_VOLUP_MASK);
+
+\tout("press VOL- for ");
+\tout(what);
+\tout(" or VOL+ for poweroff (5 s), KP_MEM1=");
+\tout_hex(idle1);
+\tout(" TOPSTATUS=");
+\tout_hex(idle_pmic);
+\tout("\\n");
+\tfb_rect(0, 560, PANEL_W, 230, 0xff102040u);
+\tfbc.scale = 2;
+\tfbc.x = 24;
+\tfbc.y = 590;
 \tfbc.fg = 0xff40ff40u;
 \tfor (const char *c = "Press VOL- now for iOS/XNU (5s)"; *c; c++)
 \t\tfbcon_putc(*c);
 \tfbc.x = 24;
-\tfbc.y = 660;
+\tfbc.y = 645;
+\tfbc.fg = 0xffffaa40u;
+\tfor (const char *c = "Press VOL+ now to Power Off"; *c; c++)
+\t\tfbcon_putc(*c);
+\tfbc.x = 24;
+\tfbc.y = 700;
 \tfbc.fg = 0xffffffffu;
 \tfor (const char *c = "No key = boot Android 12"; *c; c++)
 \t\tfbcon_putc(*c);
@@ -257,9 +297,15 @@ new_vol = """static int volume_down_held(const char *what)
 \tfor (uint32_t t = 0; t < 50; t++) {
 \t\tuint32_t down1 = idle1 & ~rd32(0x10010004ULL);
 \t\tuint32_t down2 = idle2 & ~rd32(0x10010008ULL);
-\t\trun = (down1 || down2) ? run + 1 : 0;
-\t\tif (run >= 2) {
+\t\tuint16_t pmic_st = idle_pmic;
+\t\tint up = pmic_ok && pwrap_read(G510_MT6357_TOPSTATUS, &pmic_st) && !(pmic_st & G510_PMIC_VOLUP_MASK);
+\t\trun_dn = (down1 || down2) ? run_dn + 1 : 0;
+\t\trun_up = up ? run_up + 1 : 0;
+\t\tif (run_dn >= 2) {
 \t\t\treturn 1;
+\t\t}
+\t\tif (run_up >= 2) {
+\t\t\tg510_power_off();
 \t\t}
 \t\tdbg_delay_ms(100);
 \t}
