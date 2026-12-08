@@ -37,8 +37,10 @@ extern "C" void g510_nvt_touch_link(char *out, size_t len);
 #define G510_INFRACFG_PA        0x10001000ULL
 #define G510_GPIO_PA            0x10005000ULL
 
+#define TOPCK_CLK_CFG_UPDATE    0x004
 #define TOPCK_CLK_CFG_2_CLR     0x068
 #define TOPCK_SPI_SEL_MASK      ((3u << 24) | (1u << 31))
+#define TOPCK_SPI_UPD_BIT       (1u << 11)
 #define INFRA_SW_CG_1_CLR       0x08c
 #define INFRA_CG1_SPI0_BIT      (1u << 1)
 
@@ -233,6 +235,7 @@ NVT36525Touch::spiInitHW(void)
 	/* Ensure SPI0 source clock (26 MHz XO) & infra clock gate are open */
 	if (fTopCK != 0) {
 		*(volatile uint32_t *)(fTopCK + TOPCK_CLK_CFG_2_CLR) = TOPCK_SPI_SEL_MASK;
+		*(volatile uint32_t *)(fTopCK + TOPCK_CLK_CFG_UPDATE) = TOPCK_SPI_UPD_BIT;
 	}
 	if (fInfra != 0) {
 		*(volatile uint32_t *)(fInfra + INFRA_SW_CG_1_CLR) = INFRA_CG1_SPI0_BIT;

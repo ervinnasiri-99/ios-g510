@@ -832,14 +832,14 @@ mfb_subs = [
 \t\tif (g510_pwm_va != 0) {
 \t\t\tuint32_t pl = ((uint32_t)b[1] << 8) | (uint32_t)b[2];
 \t\t\tif (pl > 2047u) pl = 2047u;
-\t\t\tuint32_t con1 = *(volatile uint32_t *)(g510_pwm_va + 0x14);
+\t\t\tuint32_t con1 = *(volatile uint32_t *)(g510_pwm_va + 0x1c);
 \t\t\tuint32_t period = con1 & 0xFFFu;
 \t\t\tif (period == 0) period = 0x3FFu;
 \t\t\tuint32_t high = (pl * period + 1023u) / 2047u;
-\t\t\t*(volatile uint32_t *)(g510_pwm_va + 0x00) = 1u;
-\t\t\t*(volatile uint32_t *)(g510_pwm_va + 0x14) = (high << 16) | period;
-\t\t\t*(volatile uint32_t *)(g510_pwm_va + 0x08) = 1u;
-\t\t\t*(volatile uint32_t *)(g510_pwm_va + 0x08) = 0u;
+\t\t\t*(volatile uint32_t *)(g510_pwm_va + 0x00) = (high > 0) ? 1u : 0u;
+\t\t\t*(volatile uint32_t *)(g510_pwm_va + 0x1c) = (high << 16) | period;
+\t\t\t*(volatile uint32_t *)(g510_pwm_va + 0x10) = 1u;
+\t\t\t*(volatile uint32_t *)(g510_pwm_va + 0x10) = 0u;
 \t\t\t__asm__ volatile ("dsb sy" ::: "memory");
 \t\t}
 \t}
