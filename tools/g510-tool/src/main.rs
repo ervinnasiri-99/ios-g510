@@ -54,6 +54,16 @@ const FB_VERIFIED_BASE: u64 = g510_hw::FB_BASE;
 const CHAIN_OFFSET: usize = 0x4_0000;
 const XNUP_MAGIC: u32 = 0x5055_4E58;
 const ADT_MAGIC: &[u8; 8] = b"G510ADT1";
+const BOOT_XNU_FLAG: &str = "OPENMAPPLE:BOOT-XNU";
+
+fn sh_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn adb_su_command(remote_cmd: &str) -> String {
+    let q = sh_single_quote(remote_cmd);
+    format!("if [ -x /debug_ramdisk/su ]; then exec /debug_ramdisk/su -c {q}; else exec su -c {q}; fi")
+}
 
 const CRITICAL_PARTITIONS: &[(&str, u64)] = &[
     ("lk_a", 2048 * 512),
@@ -181,6 +191,9 @@ enum Cmd {
     AdtCheck {
         adt_bin: PathBuf,
     },
+    /// Arm one-shot `OPENMAPPLE:BOOT-XNU` flag in ramoops over root ADB and reboot Android straight into Darwin/XNU (hands-free VOL- equivalent)
+    #[command(visible_alias = "boot-xnu")]
+    RebootXnu,
 }
 
 #[derive(Subcommand)]
@@ -238,8 +251,57 @@ fn hex_bytes(bytes: &[u8]) -> String {
     s
 }
 
-fn adb_prop(name: &str) -> Option<String> {
+fn parse_physical_adb_devices(adb_devices_stdout: &str) -> Vec<String> {
+    let mut devs = Vec::new();
+    for line in adb_devices_stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("List of devices") {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(serial) = parts.next() else {
+            continue;
+        };
+        let Some(state) = parts.next() else {
+            continue;
+        };
+        if state != "device" {
+            continue;
+        }
+        if serial.starts_with("emulator-")
+            || serial.starts_with("127.0.0.1:")
+            || serial.starts_with("localhost:")
+        {
+            continue;
+        }
+        devs.push(serial.to_string());
+    }
+    devs
+}
+
+fn adb_device_args() -> Result<Vec<String>> {
     let out = Command::new("adb")
+        .arg("devices")
+        .output()
+        .context("failed to run `adb devices`")?;
+    if !out.status.success() {
+        bail!(
+            "`adb devices` exited with {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let devs = parse_physical_adb_devices(&String::from_utf8_lossy(&out.stdout));
+    if devs.is_empty() {
+        bail!("no physical ADB device connected (check USB cable / Android boot state)");
+    }
+    Ok(vec!["-s".into(), devs[0].clone()])
+}
+
+fn adb_prop(name: &str) -> Option<String> {
+    let dev_args = adb_device_args().ok()?;
+    let out = Command::new("adb")
+        .args(&dev_args)
         .args(["shell", "getprop", name])
         .output()
         .ok()?;
@@ -251,10 +313,13 @@ fn adb_prop(name: &str) -> Option<String> {
 }
 
 fn adb_root_bytes(remote_cmd: &str) -> Result<Vec<u8>> {
+    let dev_args = adb_device_args()?;
+    let su_cmd = adb_su_command(remote_cmd);
     let out = Command::new("adb")
-        .args(["exec-out", "su", "-c", remote_cmd])
+        .args(&dev_args)
+        .args(["exec-out", &su_cmd])
         .output()
-        .context("failed to run `adb exec-out su -c`")?;
+        .context("failed to run root `adb exec-out`")?;
     if !out.status.success() {
         bail!(
             "adb root command `{remote_cmd}` exited with {}: {}",
@@ -263,6 +328,44 @@ fn adb_root_bytes(remote_cmd: &str) -> Result<Vec<u8>> {
         );
     }
     Ok(out.stdout)
+}
+
+fn build_reboot_xnu_remote_cmd() -> String {
+    format!(
+        "echo 1 > /proc/mtprintk 2>/dev/null || true; \
+TMPF=/data/local/tmp/.g510_boot_xnu; \
+printf '<0>{flag} {flag}\\n' > \"$TMPF\" 2>/dev/null || {{ TMPF=/dev/.g510_boot_xnu; printf '<0>{flag} {flag}\\n' > \"$TMPF\"; }}; \
+if [ -e /dev/pmsg0 ]; then dd if=\"$TMPF\" of=/dev/pmsg0 bs=256 2>/dev/null || true; fi; \
+dd if=\"$TMPF\" of=/dev/kmsg bs=256 2>/dev/null; \
+dd if=\"$TMPF\" of=/dev/kmsg bs=256 2>/dev/null; \
+rm -f \"$TMPF\" 2>/dev/null || true; \
+sync; \
+(sleep 0.2; reboot) >/dev/null 2>&1 &",
+        flag = BOOT_XNU_FLAG
+    )
+}
+
+fn cmd_reboot_xnu() -> Result<()> {
+    let dev_args = adb_device_args()?;
+    let model = adb_prop("ro.product.model").unwrap_or_else(|| "G510".into());
+    let remote_cmd = build_reboot_xnu_remote_cmd();
+    let su_cmd = adb_su_command(&remote_cmd);
+    let out = Command::new("adb")
+        .args(&dev_args)
+        .args(["shell", &su_cmd])
+        .output()
+        .context("failed to arm OPENMAPPLE:BOOT-XNU over root ADB")?;
+    if !out.status.success() {
+        bail!(
+            "reboot-xnu adb shell exited with {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    println!(
+        "Armed one-shot {BOOT_XNU_FLAG} in ramoops ({model}); rebooting G510 directly into Darwin/XNU..."
+    );
+    Ok(())
 }
 
 // --- Central debug commands (`boot-log`, `panic`, `log`, `ctl`, `phone`) ---
@@ -576,10 +679,13 @@ fn cmd_log(follow: bool, mode: LogMode, host: String, port: u16) -> Result<()> {
             } else {
                 "cat /sys/fs/pstore/* 2>/dev/null; dmesg | tail -n 120"
             };
+            let dev_args = adb_device_args()?;
+            let su_cmd = adb_su_command(remote);
             let st = Command::new("adb")
-                .args(["shell", "su", "-c", remote])
+                .args(&dev_args)
+                .args(["shell", &su_cmd])
                 .status()
-                .context("run adb shell su -c dmesg")?;
+                .context("run root adb dmesg")?;
             if !st.success() {
                 bail!("adb log exited with {st}");
             }
@@ -1541,6 +1647,7 @@ fn main() {
         Cmd::EmmcLog { dump_bin } => cmd_emmc_log(&dump_bin),
         Cmd::Adt { hardware_toml, out_bin } => cmd_adt(&hardware_toml, &out_bin),
         Cmd::AdtCheck { adt_bin } => cmd_adt_check(&adt_bin),
+        Cmd::RebootXnu => cmd_reboot_xnu(),
     };
     if let Err(e) = res {
         eprintln!("error: {e:#}");
@@ -1624,5 +1731,27 @@ mod tests {
         assert!(!sh_body.contains('\r'));
         assert!(sh_body.contains("QAAAAMockTestKeyData== user@host"));
         assert!(sh_body.contains("VALUES (2000, 2, 0, 1, 0)"));
+    }
+
+    #[test]
+    fn physical_adb_filter_skips_emulators() {
+        let sample = "\
+List of devices attached\n\
+emulator-5554\tdevice\n\
+127.0.0.1:5555\tdevice\n\
+localhost:5556\tdevice\n\
+OFFLINE01\toffline\n\
+UNAUTH01\tunauthorized\n\
+PHYSDEV1234\tdevice\n";
+        assert_eq!(parse_physical_adb_devices(sample), vec!["PHYSDEV1234"]);
+    }
+
+    #[test]
+    fn reboot_xnu_script_arms_flag_twice() {
+        let script = build_reboot_xnu_remote_cmd();
+        assert!(script.contains("/proc/mtprintk"));
+        assert!(script.contains("of=/dev/kmsg bs=256"));
+        assert!(script.contains("<0>OPENMAPPLE:BOOT-XNU OPENMAPPLE:BOOT-XNU"));
+        assert!(script.contains("reboot"));
     }
 }

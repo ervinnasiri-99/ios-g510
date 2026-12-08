@@ -16,9 +16,12 @@
 extern void g510_toprgu_arm_fastboot_watchdog(volatile uint8_t *toprgu_virt, uint32_t seconds);
 
 #define TOPRGU_BASE_PHYS    0x10007000UL
-#ifndef TOPRGU_AUTORESET_SEC
-#define TOPRGU_AUTORESET_SEC 180U
-#endif
+#define TOPRGU_WDT_MODE     0x10007000UL
+#define TOPRGU_WDT_RESTART  0x10007008UL
+#define TOPRGU_WDT_NONRST2  0x10007024UL
+#define WDT_MODE_KEY        0x22000000U
+#define WDT_MODE_EN         (1U << 0)
+#define WDT_RESTART_KEY     0x1971U
 
 #define MT6765_DISP_MUTEX_EN  0x14001020UL
 #define MT6765_DISP_MUTEX_RUN 0x14001024UL
@@ -61,6 +64,7 @@ static const char *stage;
 
 static void __attribute__((noreturn)) halt_or_fastboot_wait(void)
 {
+    g510_toprgu_arm_fastboot_watchdog((volatile uint8_t *)TOPRGU_BASE_PHYS, 15U);
     for (;;)
         __asm__ volatile("wfe");
 }
@@ -134,10 +138,9 @@ static uint64_t videolfb_base(uintptr_t dtb)
 void shim_main(uint64_t dtb)
 {
     stage = "toprgu-watchdog";
-    g510_toprgu_arm_fastboot_watchdog(
-        (volatile uint8_t *)TOPRGU_BASE_PHYS,
-        TOPRGU_AUTORESET_SEC
-    );
+    wr32(TOPRGU_WDT_RESTART, WDT_RESTART_KEY);
+    wr32(TOPRGU_WDT_MODE, (rd32(TOPRGU_WDT_MODE) & ~WDT_MODE_EN & 0x00ffffffU) | WDT_MODE_KEY);
+    wr32(TOPRGU_WDT_NONRST2, rd32(TOPRGU_WDT_NONRST2) & ~0x0fU);
 
     stage = "framebuffer";
     uint64_t fb = videolfb_base(dtb);

@@ -298,6 +298,11 @@ void g510_xnu_bootlog_start(void) {
     (void)PE_parse_boot_argn("g510panic_fb", &s_panic_fb, sizeof(s_panic_fb));
 
     s_toprgu = (volatile uint8_t *)ml_io_map((vm_offset_t)G510_TOPRGU_BASE, (vm_size_t)0x1000u);
+    if (s_toprgu) {
+        *(volatile uint32_t *)(s_toprgu + 0x08u) = 0x1971u;
+        *(volatile uint32_t *)(s_toprgu + 0x00u) = 0x22000000u;
+        *(volatile uint32_t *)(s_toprgu + 0x24u) &= ~0x0fu;
+    }
     if (log_lba == (uint32_t)G510_FLASHINFO_FIRST_LBA) {
         s_msdc0 = (volatile uint8_t *)ml_io_map((vm_offset_t)G510_MSDC0_BASE, (vm_size_t)0x10000u);
         if (g510_bootlog_init(s_msdc0, version, PE_boot_args()) != 0) {

@@ -323,6 +323,69 @@ assert old_plog_rst in ltxt, "plog_reset anchor not matched in mtkloader.c"
 assert old_boot_choice in ltxt, "boot_choice anchor not matched in mtkloader.c"
 ltxt = ltxt.replace(old_plog_rst, new_plog_rst, 1).replace(old_boot_choice, new_boot_choice, 1)
 
+old_pmsg = """static int pmsg_take(const char *flag, uint32_t n)
+{
+\tvolatile struct ramoops_hdr *h = (volatile struct ramoops_hdr *)RAMOOPS_PMSG;
+\tvolatile char *d = (volatile char *)(RAMOOPS_PMSG + sizeof(struct ramoops_hdr));
+\tuint32_t cap = RAMOOPS_PMSG_SIZE - sizeof(struct ramoops_hdr);
+\tint found = 0;
+
+\tif (h->sig != RAMOOPS_SIG || h->size > cap) {
+\t\treturn 0;
+\t}
+\tfor (uint32_t at = 0; at + n <= cap; at++) {
+\t\tuint32_t k = 0;
+\t\twhile (k < n && d[at + k] == flag[k]) {
+\t\t\tk++;
+\t\t}
+\t\tif (k == n) {
+\t\t\tfor (k = 0; k < n; k++) {
+\t\t\t\td[at + k] = '-';
+\t\t\t}
+\t\t\tfound = 1;
+\t\t}
+\t}
+\treturn found;
+}"""
+
+new_pmsg = """static int pmsg_take_zone(uint64_t base, uint32_t zone_size, const char *flag, uint32_t n)
+{
+\tvolatile struct ramoops_hdr *h = (volatile struct ramoops_hdr *)base;
+\tvolatile char *d = (volatile char *)(base + sizeof(struct ramoops_hdr));
+\tuint32_t cap = zone_size - sizeof(struct ramoops_hdr);
+\tint found = 0;
+
+\tif (h->sig != RAMOOPS_SIG || h->size > cap) {
+\t\treturn 0;
+\t}
+\tfor (uint32_t at = 0; at + n <= cap; at++) {
+\t\tuint32_t k = 0;
+\t\twhile (k < n && d[at + k] == flag[k]) {
+\t\t\tk++;
+\t\t}
+\t\tif (k == n) {
+\t\t\tfor (k = 0; k < n; k++) {
+\t\t\t\td[at + k] = '-';
+\t\t\t}
+\t\t\tfound = 1;
+\t\t}
+\t}
+\tif (found) {
+\t\t__asm__ volatile("dsb sy" ::: "memory");
+\t}
+\treturn found;
+}
+
+static int pmsg_take(const char *flag, uint32_t n)
+{
+\tint a = pmsg_take_zone(RAMOOPS_PMSG, RAMOOPS_PMSG_SIZE, flag, n);
+\tint b = pmsg_take_zone(RAMOOPS_CONSOLE, RAMOOPS_CONSOLE_SIZE, flag, n);
+\treturn a || b;
+}"""
+
+assert old_pmsg in ltxt, "pmsg_take block not matched in mtkloader.c"
+ltxt = ltxt.replace(old_pmsg, new_pmsg, 1)
+
 open(p_ldr, "w", encoding="utf-8").write(ltxt)
 PY
 
