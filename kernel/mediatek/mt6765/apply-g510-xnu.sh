@@ -822,7 +822,7 @@ mfb_subs = [
 \t\tif (g510_pwm_va == 0) {
 \t\t\tIOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(0x1100e000ULL, 0x1000, kIODirectionInOut);
 \t\t\tif (md != NULL) {
-\t\t\t\tg510_pwm_map = md->map();
+\t\t\t\tg510_pwm_map = md->map(kIOMapInhibitCache);
 \t\t\t\tmd->release();
 \t\t\t\tif (g510_pwm_map != NULL) {
 \t\t\t\t\tg510_pwm_va = (vm_offset_t)g510_pwm_map->getVirtualAddress();

@@ -210,7 +210,7 @@ mapPhysPage(uint64_t pa, uint64_t len)
 	if (md == NULL) {
 		return NULL;
 	}
-	IOMemoryMap *m = md->map();
+	IOMemoryMap *m = md->map(kIOMapInhibitCache);
 	md->release();
 	return m;
 }
@@ -235,10 +235,14 @@ NVT36525Touch::spiInitHW(void)
 	/* Ensure SPI0 source clock (26 MHz XO) & infra clock gate are open */
 	if (fTopCK != 0) {
 		*(volatile uint32_t *)(fTopCK + TOPCK_CLK_CFG_2_CLR) = TOPCK_SPI_SEL_MASK;
+		__asm__ volatile ("dsb sy" ::: "memory");
 		*(volatile uint32_t *)(fTopCK + TOPCK_CLK_CFG_UPDATE) = TOPCK_SPI_UPD_BIT;
+		__asm__ volatile ("dsb sy" ::: "memory");
+		IODelay(5);
 	}
 	if (fInfra != 0) {
 		*(volatile uint32_t *)(fInfra + INFRA_SW_CG_1_CLR) = INFRA_CG1_SPI0_BIT;
+		__asm__ volatile ("dsb sy" ::: "memory");
 	}
 	__asm__ volatile ("dsb sy" ::: "memory");
 
@@ -279,10 +283,14 @@ NVT36525Touch::spiXfer(const uint8_t *tx, uint8_t *rx, uint32_t len)
 
 		if (first) {
 			spiWr(SPI_CMD, SPI_CMD_RST);
+			IODelay(2);
 			spiWr(SPI_CMD, 0);
+			IODelay(2);
+			(void)spiRd(SPI_STATUS0);
 			spiWr(SPI_CFG2, ((SPI_TICKS - 1u) << 0) | ((SPI_TICKS - 1u) << 16));
 			spiWr(SPI_CFG0, ((SPI_TICKS - 1u) << 0) | ((SPI_TICKS - 1u) << 16));
 			spiWr(SPI_PAD_SEL, 0);
+			spiWr(SPI_CMD, base_cmd);
 		}
 		spiWr(SPI_CFG1, ((chunk - 1u) << 16) | (0u << 8) | ((SPI_TICKS - 1u) << 0));
 
@@ -305,16 +313,18 @@ NVT36525Touch::spiXfer(const uint8_t *tx, uint8_t *rx, uint32_t len)
 
 		uint32_t want = last ? SPI_STATUS0_FINISH : SPI_STATUS0_PAUSE;
 		bool ok = false;
-		for (uint32_t spin = 0; spin < 400000; spin++) {
+		for (uint32_t spin = 0; spin < 50000; spin++) {
 			uint32_t st = spiRd(SPI_STATUS0);
 			if (st & (want | SPI_STATUS0_FINISH)) {
 				ok = true;
 				break;
 			}
+			IODelay(1);
 		}
 		if (!ok) {
 			fSpiErrs++;
 			spiWr(SPI_CMD, SPI_CMD_RST);
+			IODelay(2);
 			spiWr(SPI_CMD, 0);
 			return false;
 		}
@@ -513,6 +523,7 @@ NVT36525Touch::downloadFirmware(void)
 	for (int attempt = 0; attempt < 3; attempt++) {
 		/* Bootloader reset (0x69 to SWRST_N8_ADDR) + disable SPI fast read */
 		if (!nvtWriteReg(NVT_SWRST_N8_ADDR, 0x69u)) {
+			IOLog("NVT: attempt %d failed at swrst\n", attempt + 1);
 			continue;
 		}
 		IOSleep(5);
@@ -528,6 +539,8 @@ NVT36525Touch::downloadFirmware(void)
 				continue;
 			}
 			if (!nvtWriteSram(parts[i].sram_addr, fFWBuf + parts[i].bin_addr, blen)) {
+				IOLog("NVT: attempt %d failed at sram part %u (0x%x len %u)\n",
+				    attempt + 1, i, parts[i].sram_addr, blen);
 				write_ok = false;
 				break;
 			}
