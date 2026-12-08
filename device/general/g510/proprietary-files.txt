@@ -4,6 +4,7 @@
 
 # Novatek NT36525 (`NVT-ts`) SPI1 (`0x1100a000`) In-Cell TDDI Touch Host-Download Firmware
 /vendor/firmware/novatek_ts_fw.bin | 139264 | sha256:c47a8eba30057f034a92fd36cb664986d50bc9e12ce35093d06d0fe6e4a034dd
+/vendor/firmware/NT36525B_BOE_06528_HDp_Koobee_K6511_0x07_TP_20220907.bin | 118784 | sha256:61d313f05e8c354e21ada851054bb3aba0febd2c5cdf49f68abc18b13fc24c8d
 /vendor/firmware/novatek_ts_fw_tm_144hz.bin | 139264 | sha256:c47a8eba30057f034a92fd36cb664986d50bc9e12ce35093d06d0fe6e4a034dd
 
 # MediaTek CONNSYS `0x6765` (`gen4m` @ `0x18000000`) + `MT6631` Wi-Fi / Bluetooth / MCU / FM (`CERVINO_SOC1_0_E1_ASIC`)

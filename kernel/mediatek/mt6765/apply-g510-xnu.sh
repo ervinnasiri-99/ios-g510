@@ -14,6 +14,8 @@ cp "$SCRIPT_DIR/g510_msdc.c" "$XNU_DIR/bsd/dev/g510_msdc.c"
 cp "$SCRIPT_DIR/g510_bootlog.c" "$XNU_DIR/bsd/dev/g510_bootlog.c"
 cp "$SCRIPT_DIR/g510_usb_panic.c" "$XNU_DIR/bsd/dev/g510_usb_panic.c"
 cp "$SCRIPT_DIR/g510_rootfs_prep.c" "$XNU_DIR/bsd/dev/g510_rootfs_prep.c"
+cp "$SCRIPT_DIR/g510_battery.c" "$XNU_DIR/bsd/dev/g510_battery.c"
+cp "$SCRIPT_DIR/NVT36525Touch.cpp" "$XNU_DIR/iokit/Kernel/arm/hid/NVT36525Touch.cpp"
 
 echo "== Retargeting MT6765G XNU tree to G510 (FB 0x7e250000, L2 0x7e200000, live 4 GiB DRAM holes) =="
 
@@ -810,7 +812,39 @@ mfb_subs = [
     ("#define DISP_RSZ0_PA            0x14008000ull", "#define DISP_RSZ0_PA            0x14015000ull"),
     (
         "AppleCLCD::dsiSendDcs(const uint8_t *b, uint32_t n, bool vbp, bool wait)\n{",
-        "AppleCLCD::dsiSendDcs(const uint8_t *b, uint32_t n, bool vbp, bool wait)\n{\n#if defined(MT6765_ANGELICA)\n\t(void)b; (void)n; (void)vbp; (void)wait;\n\treturn true;\n#endif",
+        """AppleCLCD::dsiSendDcs(const uint8_t *b, uint32_t n, bool vbp, bool wait)
+{
+#if defined(MT6765_ANGELICA)
+\t(void)vbp; (void)wait;
+\tif (b != NULL && n == 3 && b[0] == 0x51) {
+\t\tstatic IOMemoryMap *g510_pwm_map = NULL;
+\t\tstatic vm_offset_t g510_pwm_va = 0;
+\t\tif (g510_pwm_va == 0) {
+\t\t\tIOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(0x1100e000ULL, 0x1000, kIODirectionInOut);
+\t\t\tif (md != NULL) {
+\t\t\t\tg510_pwm_map = md->map();
+\t\t\t\tmd->release();
+\t\t\t\tif (g510_pwm_map != NULL) {
+\t\t\t\t\tg510_pwm_va = (vm_offset_t)g510_pwm_map->getVirtualAddress();
+\t\t\t\t}
+\t\t\t}
+\t\t}
+\t\tif (g510_pwm_va != 0) {
+\t\t\tuint32_t pl = ((uint32_t)b[1] << 8) | (uint32_t)b[2];
+\t\t\tif (pl > 2047u) pl = 2047u;
+\t\t\tuint32_t con1 = *(volatile uint32_t *)(g510_pwm_va + 0x14);
+\t\t\tuint32_t period = con1 & 0xFFFu;
+\t\t\tif (period == 0) period = 0x3FFu;
+\t\t\tuint32_t high = (pl * period + 1023u) / 2047u;
+\t\t\t*(volatile uint32_t *)(g510_pwm_va + 0x00) = 1u;
+\t\t\t*(volatile uint32_t *)(g510_pwm_va + 0x14) = (high << 16) | period;
+\t\t\t*(volatile uint32_t *)(g510_pwm_va + 0x08) = 1u;
+\t\t\t*(volatile uint32_t *)(g510_pwm_va + 0x08) = 0u;
+\t\t\t__asm__ volatile ("dsb sy" ::: "memory");
+\t\t}
+\t}
+\treturn true;
+#endif""",
     ),
     (
         "AppleCLCD::setMatrix(uint32_t type, const uint64_t bits[9])\n{",
@@ -829,4 +863,125 @@ if msc.exists():
     new_msc = "AppleM2ScalerCSCDriver::start(IOService *provider)\n{\n#if defined(MT6765_ANGELICA)\n\tint mode = 1;\n#else\n\tint mode = 2;\n#endif"
     assert old_msc in msctxt, "MTKScaler.cpp default mode=2 not matched"
     msc.write_text(msctxt.replace(old_msc, new_msc, 1), encoding="utf-8")
+
+# 15. Accept MT6357 (HWCID 0x57xx) in MT6358PMIC.cpp so MT6358Keys (Power + VolUp) attaches on G510
+pmic_cpp = xnu / "iokit/Kernel/arm/MT6358PMIC.cpp"
+ptxt = pmic_cpp.read_text(encoding="utf-8")
+old_hwcid = 'if (read(MT6358_PMIC_HWCID, &id) != kIOReturnSuccess || (id & 0xff00) != 0x6600) {'
+new_hwcid = 'if (read(MT6358_PMIC_HWCID, &id) != kIOReturnSuccess || ((id & 0xff00) != 0x6600 && (id & 0xff00) != 0x5700)) {'
+assert old_hwcid in ptxt, "MT6358PMIC.cpp HWCID check not matched"
+pmic_cpp.write_text(ptxt.replace(old_hwcid, new_hwcid, 1), encoding="utf-8")
+
+# 16. Register NVT36525Touch (Novatek NT36525B SPI0 touch) and g510_battery.c (CW2015 + MT6370)
+fa = xnu / "iokit/conf/files.arm64"
+fatxt = fa.read_text(encoding="utf-8")
+old_fts_fa = "iokit/Kernel/arm/hid/FT8632Touch.cpp                       optional iokitcpp"
+new_fts_fa = old_fts_fa + "\niokit/Kernel/arm/hid/NVT36525Touch.cpp                     optional iokitcpp"
+assert old_fts_fa in fatxt, "iokit/conf/files.arm64 missing FT8632Touch.cpp"
+fa.write_text(fatxt.replace(old_fts_fa, new_fts_fa, 1), encoding="utf-8")
+
+kct = xnu / "iokit/KernelConfigTables.cpp"
+kcttxt = kct.read_text(encoding="utf-8")
+old_fts_kct = """    "   {"
+    "     'IOClass'         = FT8632Touch;"
+    "     'IOProviderClass' = IOPlatformDevice;"
+    "     'IONameMatch'     = 'focaltech,ft8006s';"
+    "   },\""""
+new_fts_kct = old_fts_kct + """
+    "   {"
+    "     'IOClass'         = NVT36525Touch;"
+    "     'IOProviderClass' = IOPlatformDevice;"
+    "     'IONameMatch'     = 'novatek,nt36525-spi';"
+    "   },\""""
+assert old_fts_kct in kcttxt, "iokit/KernelConfigTables.cpp missing FT8632Touch personality"
+kct.write_text(kcttxt.replace(old_fts_kct, new_fts_kct, 1), encoding="utf-8")
+
+bfiles = xnu / "bsd/conf/files"
+bftxt = bfiles.read_text(encoding="utf-8")
+old_gauge_bf = "bsd/dev/mt6358_gauge.c"
+assert old_gauge_bf in bftxt, "bsd/conf/files missing mt6358_gauge.c"
+for line in bftxt.splitlines():
+    if line.startswith(old_gauge_bf):
+        bftxt = bftxt.replace(line, line + "\n" + line.replace("mt6358_gauge.c", "g510_battery.c"), 1)
+        break
+bfiles.write_text(bftxt, encoding="utf-8")
+
+# 17. Wire MapplePowerSource.cpp to G510 CW2015 + MT6370 fuel gauge under MT6765_ANGELICA
+mps = xnu / "iokit/Kernel/arm/MapplePowerSource.cpp"
+mpstxt = mps.read_text(encoding="utf-8")
+old_mps_ext = "extern \"C\" bool mt6358_gauge_init(void);"
+new_mps_ext = old_mps_ext + "\n#if defined(MT6765_ANGELICA)\nextern \"C\" bool g510_cw2015_read(int32_t *percent_hundredths, int32_t *mv, int32_t *ma, bool *external, bool *current, int *status, int32_t *temp_decic, bool *temp);\n#endif"
+assert old_mps_ext in mpstxt, "MapplePowerSource.cpp extern not matched"
+mpstxt = mpstxt.replace(old_mps_ext, new_mps_ext, 1)
+
+old_mps_poll = "\tif (fGauge && mt6358_gauge_read(&hundredths, &gmv, &gma, &gexternal, &gcurrent, &status, &decic, &gtemp)) {"
+new_mps_poll = """#if defined(MT6765_ANGELICA)
+\tif (fGauge && g510_cw2015_read(&hundredths, &gmv, &gma, &gexternal, &gcurrent, &status, &decic, &gtemp)) {
+#else
+\tif (fGauge && mt6358_gauge_read(&hundredths, &gmv, &gma, &gexternal, &gcurrent, &status, &decic, &gtemp)) {
+#endif"""
+assert old_mps_poll in mpstxt, "MapplePowerSource.cpp poll() not matched"
+mpstxt = mpstxt.replace(old_mps_poll, new_mps_poll, 1)
+
+old_mps_start = "\tfGauge = mt6358_gauge_init();"
+new_mps_start = """#if defined(MT6765_ANGELICA)
+\tfGauge = true;
+#else
+\tfGauge = mt6358_gauge_init();
+#endif"""
+assert old_mps_start in mpstxt, "MapplePowerSource.cpp start() not matched"
+mps.write_text(mpstxt.replace(old_mps_start, new_mps_start, 1), encoding="utf-8")
+
+# 18. Guard MT6781-only usb_link.c commands on MT6765_ANGELICA and wire G510 touch/bat handlers
+utxt = usbl.read_text(encoding="utf-8")
+old_ul_touch = """\t} else if (IS("touch")) {
+\t\tstatic char touch_reply[512];
+\t\tmapple_touch_link(touch_reply, sizeof(touch_reply));
+\t\tvl_reply("%s", touch_reply);"""
+new_ul_touch = """\t} else if (IS("touch")) {
+\t\tstatic char touch_reply[512];
+#if defined(MT6765_ANGELICA)
+\t\textern void g510_nvt_touch_link(char *out, size_t len);
+\t\tg510_nvt_touch_link(touch_reply, sizeof(touch_reply));
+#else
+\t\tmapple_touch_link(touch_reply, sizeof(touch_reply));
+#endif
+\t\tvl_reply("%s", touch_reply);"""
+assert old_ul_touch in utxt, "usb_link.c touch handler not matched"
+utxt = utxt.replace(old_ul_touch, new_ul_touch, 1)
+
+old_ul_bat = """\t} else if (IS("bat")) {
+\t\tstatic char bat_reply[4000];
+\t\tbq27z561_link(rest, bat_reply, sizeof(bat_reply));
+\t\tvl_reply("%s", bat_reply);"""
+new_ul_bat = """\t} else if (IS("bat")) {
+\t\tstatic char bat_reply[4000];
+#if defined(MT6765_ANGELICA)
+\t\textern void g510_battery_link(const char *arg, char *out, size_t len);
+\t\tg510_battery_link(rest, bat_reply, sizeof(bat_reply));
+#else
+\t\tbq27z561_link(rest, bat_reply, sizeof(bat_reply));
+#endif
+\t\tvl_reply("%s", bat_reply);"""
+assert old_ul_bat in utxt, "usb_link.c bat handler not matched"
+utxt = utxt.replace(old_ul_bat, new_ul_bat, 1)
+
+for cmd_name, call_line in [
+    ("wifi", "mt6631_wifi_link(rest, wifi_reply, sizeof(wifi_reply));"),
+    ("torch", "mtk_torch_link(rest, torch_reply, sizeof(torch_reply));"),
+    ("cam", "mtk_cam_link(rest, cam_reply, sizeof(cam_reply));"),
+    ("bt", "mtk_bt_link(rest, bt_reply, sizeof(bt_reply));"),
+    ("cpu", "mt6781_cpufreq_link(rest, cpu_reply, sizeof(cpu_reply));"),
+    ("gpu", "mapple_gpu_link(rest, gpu_reply, sizeof(gpu_reply));"),
+]:
+    assert call_line in utxt, f"usb_link.c {cmd_name} call not matched"
+    guarded = (
+        f"#if defined(MT6765_ANGELICA)\n"
+        f"\t\tsnprintf({cmd_name}_reply, sizeof({cmd_name}_reply), \"{cmd_name}: MT6781 handler disabled on G510 (MT6765G)\\n\");\n"
+        f"#else\n"
+        f"\t\t{call_line}\n"
+        f"#endif"
+    )
+    utxt = utxt.replace(call_line, guarded, 1)
+usbl.write_text(utxt, encoding="utf-8")
 PY

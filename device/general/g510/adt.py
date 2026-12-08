@@ -85,7 +85,31 @@ def devices(a, ph, phandle, gic_ph, ecid, flags):
                 ]),
             ]),
         ]),
-        # Novatek NT36525 (`NVT-ts`) in-cell TDDI touch on `spi1.0` (`0x1100a000`, 720x1600)
+        # I2C0 (`0x11007000`, GIC SPI 84): CellWise CW2015 fuel gauge at 0x62
+        node('i2c0', [
+            ph(),
+            ('compatible', cstr('mediatek,mt6781-i2c')),
+            ('reg', io(0x11007000, 0x1000)),
+            ('interrupt-parent', u32(gic_ph)),
+            ('interrupts', spi(84, IRQ_LEVEL_HIGH)),
+            ('bus-id', u32(0)),
+            ('clock-div', u32(5)),
+            ('source-clock', u32(136500000)),
+            ('clock-frequency', u32(100000)),
+        ]),
+        # I2C5 (`0x11016000`, GIC SPI 130): MediaTek MT6370 sub-PMIC (charger/BLED) at 0x34
+        node('i2c5', [
+            ph(),
+            ('compatible', cstr('mediatek,mt6781-i2c')),
+            ('reg', io(0x11016000, 0x1000)),
+            ('interrupt-parent', u32(gic_ph)),
+            ('interrupts', spi(130, IRQ_LEVEL_HIGH)),
+            ('bus-id', u32(5)),
+            ('clock-div', u32(5)),
+            ('source-clock', u32(136500000)),
+            ('clock-frequency', u32(100000)),
+        ]),
+        # Novatek NT36525B (`NVT-ts`) in-cell TDDI touch on `spi0@1100a000` (Linux `spi1.0`, EINT 0 falling, 720x1600)
         node('touch', [
             ph(),
             ('compatible', cstr('novatek,nt36525-spi')),
@@ -93,7 +117,7 @@ def devices(a, ph, phandle, gic_ph, ecid, flags):
             ('reset-gpios', u32(174)),
             ('int-gpio', u32(0)),
             ('interrupt-parent', u32(eint_ph)),
-            ('interrupts', u32(13, IRQ_EDGE_FALLING)),
+            ('interrupts', u32(0, IRQ_EDGE_FALLING)),
             ('panel-size', u32(720, 1600)),
         ]),
     ]

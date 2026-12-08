@@ -19,3 +19,14 @@ UFS: no GPT partition named "iosroot"
 MSDC0: GPT lookup "iosroot" -> err=2 first=0 count=0
 EARLY PANIC: IOFindBSDRoot: MT6781 UFS root ufsroot0 unavailable: 2 @IOKitBSDInit.cpp:778
 ```
+
+## Milestone: iOS 16.7.16 (`20H392`) Live Lock Screen on `G510` (Boot #8 / Boot #9)
+
+- **Rootfs:** Open Mapple `spaced-1.0` HFSX rootfs flashed onto GPT partition `iosroot` (`mmcblk0p47`, `MSDC0` `0x11230000`) with tail repair verified (`966` files / `20.7 MiB`, 5/5 FNV-1a pull matches).
+- **Display & UI:** `AppleCLCD` video-mode framebuffer (`0x7e250000`, `720x1600`, stride `2944`, `BGRA8`, adaptive copy avg `3.3 ms`) renders `backboardd` -> `PosterBoard` / `CollectionsPoster` -> `SpringBoard` live iOS 16.7.16 Lock Screen with zero `SpringBoard` dyld crashes.
+- **USB Telemetry (`Mapple link` `1209:0002` WinUSB):** Active high-speed WinUSB gadget (`g510-tool usb-cmd`, `usb-log`, `usb-push`, `usb-pull`); Boot #9 archived `458,214` bytes of live kernel/userspace logs and cleanly rebooted to Android 12 over `TopRGU`.
+- **Peripheral Bring-Up (next kernel build):**
+  - `NVT36525Touch` (`kernel/mediatek/mt6765/NVT36525Touch.cpp`): Novatek `NT36525B` (`NVT-ts`) over `SPI0` (`0x1100a000`, `EINT 0` falling, `GPIO 174` reset, panel FW v7 `NT36525B_BOE_06528_HDp_Koobee_K6511_0x07_TP_20220907.bin`).
+  - `MT6358PMIC` / `MT6358Keys`: HWCID `0x57xx` (`MT6357` `0x5721`) enabled for Power + Volume Up alongside `MTKKeypad` (`0x10010000`, Volume Down).
+  - `DISP_PWM0` (`0x1100e000`): hardware backlight control wired to `AppleCLCD` DCS `0x51`.
+  - `g510_battery.c`: `CW2015` fuel gauge (`I2C0` `0x62`) + `MT6370` charger (`I2C5` `0x34`) + `MT6357` `RGS_CHRDET` wired to `MapplePowerSource` and `usb_link` `bat`.

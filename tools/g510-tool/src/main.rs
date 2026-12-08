@@ -26,6 +26,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+mod winusb;
+
 // Link Unix OneiOS crates when building on Linux/macOS so Cargo verifies & exposes them.
 #[cfg(unix)]
 use oneios_common as _;
@@ -194,6 +196,43 @@ enum Cmd {
     /// Arm one-shot `OPENMAPPLE:BOOT-XNU` flag in ramoops over root ADB and reboot Android straight into Darwin/XNU (hands-free VOL- equivalent)
     #[command(visible_alias = "boot-xnu")]
     RebootXnu,
+    /// Send a command to live XNU over native Windows WinUSB (`1209:0002` Mapple link)
+    #[command(trailing_var_arg = true)]
+    UsbCmd {
+        /// Command timeout in seconds
+        #[arg(long, default_value_t = 5)]
+        timeout: u64,
+        /// Allow commands guarded against older unpatched MT6781 MMIO paths
+        #[arg(long)]
+        force: bool,
+        #[arg(allow_hyphen_values = true, required = true)]
+        args: Vec<String>,
+    },
+    /// Stream live XNU kernel logs over native Windows WinUSB (`1209:0002` Mapple link)
+    UsbLog {
+        /// Stream continuously until interrupted
+        #[arg(short, long)]
+        follow: bool,
+        /// Capture duration in seconds when `--follow` is not set
+        #[arg(long, default_value_t = 5)]
+        duration: u64,
+        /// Optional log file path to append output
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Push a local file onto live XNU `iosroot` over native Windows WinUSB (`1209:0002`)
+    UsbPush {
+        /// Octal file mode (e.g. `0644` or `0755`)
+        #[arg(long, default_value = "0644")]
+        mode: String,
+        local_file: PathBuf,
+        remote_path: String,
+    },
+    /// Pull a file from live XNU `iosroot` over native Windows WinUSB (`1209:0002`)
+    UsbPull {
+        remote_path: String,
+        local_file: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1648,6 +1687,10 @@ fn main() {
         Cmd::Adt { hardware_toml, out_bin } => cmd_adt(&hardware_toml, &out_bin),
         Cmd::AdtCheck { adt_bin } => cmd_adt_check(&adt_bin),
         Cmd::RebootXnu => cmd_reboot_xnu(),
+        Cmd::UsbCmd { timeout, force, args } => winusb::cmd_usb_cmd(args, timeout, force),
+        Cmd::UsbLog { follow, duration, out } => winusb::cmd_usb_log(follow, duration, out.as_deref()),
+        Cmd::UsbPush { mode, local_file, remote_path } => winusb::cmd_usb_push(&local_file, &remote_path, &mode),
+        Cmd::UsbPull { remote_path, local_file } => winusb::cmd_usb_pull(&remote_path, &local_file),
     };
     if let Err(e) = res {
         eprintln!("error: {e:#}");
