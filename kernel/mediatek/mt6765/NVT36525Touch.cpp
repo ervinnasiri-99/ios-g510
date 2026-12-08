@@ -58,6 +58,7 @@ extern "C" void g510_nvt_touch_link(char *out, size_t len);
 #define SPI_RX_DATA             0x14
 #define SPI_CMD                 0x18
 #define SPI_STATUS0             0x1c
+#define SPI_STATUS1             0x20
 #define SPI_PAD_SEL             0x24
 #define SPI_CFG2                0x28
 
@@ -69,6 +70,7 @@ extern "C" void g510_nvt_touch_link(char *out, size_t len);
 #define SPI_CMD_RXMSBF          (1u << 13)
 #define SPI_STATUS0_FINISH      (1u << 0)
 #define SPI_STATUS0_PAUSE       (1u << 1)
+#define SPI_STATUS1_IDLE        (1u << 0)
 #define SPI_FIFO_MAX            32u
 #define SPI_TICKS               3u      /* 26 MHz / 6 = ~4.3 MHz */
 
@@ -266,56 +268,48 @@ NVT36525Touch::spiInitHW(void)
 bool
 NVT36525Touch::spiXfer(const uint8_t *tx, uint8_t *rx, uint32_t len)
 {
-	if (len == 0) {
-		return true;
+	if (len == 0 || len > SPI_FIFO_MAX) {
+		return false;
 	}
 	const uint32_t base_cmd = SPI_CMD_TXMSBF | SPI_CMD_RXMSBF; /* Mode 0: CPOL=0, CPHA=0 */
-	uint32_t off = 0;
-	bool first = true;
+	const uint32_t words = (len + 3u) / 4u;
 
-	while (off < len) {
-		uint32_t chunk = len - off;
-		if (chunk > SPI_FIFO_MAX) {
-			chunk = SPI_FIFO_MAX;
+	for (int retry = 0; retry < 4; retry++) {
+		/* Wait for SPI0 controller idle before programming next transfer */
+		for (uint32_t w = 0; w < 5000; w++) {
+			if (spiRd(SPI_STATUS1) & SPI_STATUS1_IDLE) {
+				break;
+			}
+			IODelay(1);
 		}
-		bool last = (off + chunk >= len);
-		uint32_t words = (chunk + 3u) / 4u;
-
-		if (first) {
+		if (retry > 0) {
 			spiWr(SPI_CMD, SPI_CMD_RST);
-			IODelay(2);
+			IODelay(10);
 			spiWr(SPI_CMD, 0);
-			IODelay(2);
-			(void)spiRd(SPI_STATUS0);
-			spiWr(SPI_CFG2, ((SPI_TICKS - 1u) << 0) | ((SPI_TICKS - 1u) << 16));
-			spiWr(SPI_CFG0, ((SPI_TICKS - 1u) << 0) | ((SPI_TICKS - 1u) << 16));
-			spiWr(SPI_PAD_SEL, 0);
-			spiWr(SPI_CMD, base_cmd);
+			IODelay(10);
 		}
-		spiWr(SPI_CFG1, ((chunk - 1u) << 16) | (0u << 8) | ((SPI_TICKS - 1u) << 0));
+		(void)spiRd(SPI_STATUS0);
+		spiWr(SPI_CFG2, ((SPI_TICKS - 1u) << 0) | ((SPI_TICKS - 1u) << 16));
+		spiWr(SPI_CFG0, ((SPI_TICKS - 1u) << 0) | ((SPI_TICKS - 1u) << 16));
+		spiWr(SPI_PAD_SEL, 0);
+		spiWr(SPI_CFG1, ((len - 1u) << 16) | (0u << 8) | ((SPI_TICKS - 1u) << 0));
+		spiWr(SPI_CMD, base_cmd);
 
 		for (uint32_t w = 0; w < words; w++) {
 			uint32_t v = 0;
 			for (uint32_t b = 0; b < 4; b++) {
 				uint32_t i = w * 4 + b;
-				uint8_t byte = (tx != NULL && (off + i) < len) ? tx[off + i] : 0x00;
+				uint8_t byte = (tx != NULL && i < len) ? tx[i] : 0x00;
 				v |= (uint32_t)byte << (8u * b);
 			}
 			spiWr(SPI_TX_DATA, v);
 		}
 
-		uint32_t cmd = base_cmd;
-		if (!last) {
-			cmd |= SPI_CMD_PAUSE_EN;
-		}
-		cmd |= first ? SPI_CMD_ACT : SPI_CMD_RESUME;
-		spiWr(SPI_CMD, cmd);
+		spiWr(SPI_CMD, base_cmd | SPI_CMD_ACT);
 
-		uint32_t want = last ? SPI_STATUS0_FINISH : SPI_STATUS0_PAUSE;
 		bool ok = false;
 		for (uint32_t spin = 0; spin < 50000; spin++) {
-			uint32_t st = spiRd(SPI_STATUS0);
-			if (st & (want | SPI_STATUS0_FINISH)) {
+			if (spiRd(SPI_STATUS0) & SPI_STATUS0_FINISH) {
 				ok = true;
 				break;
 			}
@@ -323,25 +317,21 @@ NVT36525Touch::spiXfer(const uint8_t *tx, uint8_t *rx, uint32_t len)
 		}
 		if (!ok) {
 			fSpiErrs++;
-			spiWr(SPI_CMD, SPI_CMD_RST);
-			IODelay(2);
-			spiWr(SPI_CMD, 0);
-			return false;
+			continue;
 		}
 
 		for (uint32_t w = 0; w < words; w++) {
 			uint32_t v = spiRd(SPI_RX_DATA);
 			for (uint32_t b = 0; b < 4; b++) {
 				uint32_t i = w * 4 + b;
-				if (rx != NULL && (off + i) < len) {
-					rx[off + i] = (uint8_t)(v >> (8u * b));
+				if (rx != NULL && i < len) {
+					rx[i] = (uint8_t)(v >> (8u * b));
 				}
 			}
 		}
-		off += chunk;
-		first = false;
+		return true;
 	}
-	return true;
+	return false;
 }
 
 bool
@@ -383,21 +373,31 @@ NVT36525Touch::nvtWriteBytes(uint32_t addr, const uint8_t *data, uint32_t len)
 bool
 NVT36525Touch::nvtReadBytes(uint32_t addr, uint8_t *out, uint32_t len)
 {
-	if (len == 0 || len > 80) {
-		return false;
+	uint32_t off = 0;
+	while (off < len) {
+		uint32_t cur = addr + off;
+		uint32_t page_rem = 0x80u - (cur & 0x7Fu);
+		uint32_t chunk = len - off;
+		if (chunk > page_rem) {
+			chunk = page_rem;
+		}
+		if (chunk > 30u) {
+			chunk = 30u;
+		}
+		if (!nvtSetPage(cur)) {
+			return false;
+		}
+		uint8_t tx[32];
+		uint8_t rx[32];
+		bzero(tx, chunk + 2u);
+		tx[0] = (uint8_t)(cur & 0x7Fu); /* bit 7 = 0 for SPI READ */
+		if (!spiXfer(tx, rx, chunk + 2u)) {
+			return false;
+		}
+		/* rx[0] = addr phase, rx[1] = 1 dummy byte, rx[2..] = payload */
+		memcpy(out + off, rx + 2, chunk);
+		off += chunk;
 	}
-	if (!nvtSetPage(addr)) {
-		return false;
-	}
-	uint8_t tx[82];
-	uint8_t rx[82];
-	bzero(tx, len + 2);
-	tx[0] = (uint8_t)(addr & 0x7Fu); /* bit 7 = 0 for SPI READ */
-	if (!spiXfer(tx, rx, len + 2)) {
-		return false;
-	}
-	/* rx[0] = addr phase, rx[1] = 1 dummy byte, rx[2..] = payload */
-	memcpy(out, rx + 2, len);
 	return true;
 }
 
@@ -548,6 +548,7 @@ NVT36525Touch::downloadFirmware(void)
 		if (!write_ok) {
 			continue;
 		}
+		IOLog("NVT: attempt %d SRAM upload complete, enabling HW BLD CRC\n", attempt + 1);
 
 		/* Configure BLD HW-CRC for ILM (part 0) & DLM (part 1) */
 		(void)nvtSetBldCrc(NVT_ILM_DES_ADDR, parts[0].sram_addr, NVT_ILM_LEN_ADDR, parts[0].len_m1,
