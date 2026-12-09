@@ -110,6 +110,7 @@ static LCK_GRP_DECLARE(g510_gpu_grp, "g510_gpu");
 static LCK_MTX_DECLARE(g510_gpu_lock, &g510_gpu_grp);
 
 static bool g_powered = false;
+static bool g_mips_started = false;
 static uint32_t g_freq_mhz = 400u;
 static uint8_t *g_fw_buf = NULL;
 static uint32_t g_fw_size = 0;
@@ -547,7 +548,6 @@ extern void g510_gpu_dma_flush(uint32_t offset, uint32_t len);
 static uint8_t *g_mem = NULL, *g_code = NULL, *g_data = NULL, *g_bootdata = NULL;
 static uint32_t *g_pt = NULL;
 static uint64_t g_mem_pa = 0;
-static bool g_mips_started = false;
 
 static inline uint32_t
 le32(const uint8_t *p)
@@ -823,7 +823,8 @@ gpu_do_status(char *out, size_t len, size_t *o)
 void
 g510_gpu_link(const char *args, char *out, size_t outLen)
 {
-	size_t o = 0;
+	size_t pos = 0;
+	size_t *o = &pos;
 	size_t len = outLen;
 	if (len == 0) {
 		return;
@@ -835,7 +836,7 @@ g510_gpu_link(const char *args, char *out, size_t outLen)
 
 	lck_mtx_lock(&g510_gpu_lock);
 	if (*args == 0 || strncmp(args, "status", 6) == 0) {
-		gpu_do_status(out, len, &o);
+		gpu_do_status(out, len, o);
 	} else if (strncmp(args, "mfg", 3) == 0) {
 		SAY("mfg: MFGPLL CON0=0x%08x CON1=0x%08x PWR=0x%08x (%u MHz)\n",
 		    rd32(MFGPLL_CON0), rd32(MFGPLL_CON1), rd32(MFGPLL_PWR_CON0), mfgpll_read_mhz());
@@ -844,9 +845,9 @@ g510_gpu_link(const char *args, char *out, size_t outLen)
 		SAY("mfg: ASYNC=0x%08x MFG=0x%08x CORE0=0x%08x\n",
 		    rd32(SPM_MFG_ASYNC_PWR_CON), rd32(SPM_MFG_PWR_CON), rd32(SPM_MFG_CORE0_PWR_CON));
 	} else if (strncmp(args, "on", 2) == 0) {
-		gpu_do_on(out, len, &o);
+		gpu_do_on(out, len, o);
 	} else if (strncmp(args, "off", 3) == 0) {
-		gpu_do_off(out, len, &o);
+		gpu_do_off(out, len, o);
 	} else if (strncmp(args, "regs", 4) == 0) {
 		if (!hw_is_powered()) {
 			SAY("gpu regs: GPU off (run `gpu on` first)\n");
@@ -891,12 +892,12 @@ g510_gpu_link(const char *args, char *out, size_t outLen)
 		if (mhz == 0u) {
 			SAY("gpu freq: %u MHz (usage: gpu freq <200..680>)\n", mfgpll_read_mhz());
 		} else {
-			gpu_do_freq(mhz, out, len, &o);
+			gpu_do_freq(mhz, out, len, o);
 		}
 	} else if (strncmp(args, "fw", 2) == 0) {
-		gpu_do_fw(out, len, &o);
+		gpu_do_fw(out, len, o);
 	} else if (strncmp(args, "boot", 4) == 0) {
-		gpu_do_boot(out, len, &o);
+		gpu_do_boot(out, len, o);
 	} else {
 		SAY("usage: gpu [status | mfg | on | off | regs | reset | freq <200..680> | fw | boot]\n");
 	}
