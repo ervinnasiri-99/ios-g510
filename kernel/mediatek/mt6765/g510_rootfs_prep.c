@@ -179,6 +179,17 @@ g510_rootfs_prep(void)
 
 	vfs_context_t ctx = vfs_context_kernel();
 	vnode_t vp = NULLVP;
+
+	uint32_t mp_bt = 0;
+	(void)PE_parse_boot_argn("mp_bt_steps", &mp_bt, sizeof(mp_bt));
+	if (mp_bt != 0) {
+		(void)mapple_kern_rename("/usr/sbin/bluetoothd.disabled", "/usr/sbin/bluetoothd");
+	} else {
+		(void)mapple_kern_rename("/usr/sbin/bluetoothd", "/usr/sbin/bluetoothd.disabled");
+	}
+	(void)mapple_kern_mkdir("/usr/share/firmware/wifi", 0755);
+	(void)mapple_kern_mkdir("/usr/share/firmware/wifi/viva", 0755);
+
 	static const char *const sentinel = "/private/var/db/.g510_gpunone_v1";
 	if (vnode_open(sentinel, FREAD, 0, 0, &vp, ctx) == 0) {
 		vnode_close(vp, FREAD, ctx);
@@ -194,12 +205,6 @@ g510_rootfs_prep(void)
 	    "/System/Library/Audio/Plug-Ins/HAL/MappleAudio.driver.disabled");
 	(void)mapple_kern_rename("/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin",
 	    "/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin.disabled");
-
-	uint32_t mp_bt = 0;
-	(void)PE_parse_boot_argn("mp_bt_steps", &mp_bt, sizeof(mp_bt));
-	if (mp_bt == 0) {
-		(void)mapple_kern_rename("/usr/sbin/bluetoothd", "/usr/sbin/bluetoothd.disabled");
-	}
 
 	static const char global_prefs_xml[] =
 	    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"

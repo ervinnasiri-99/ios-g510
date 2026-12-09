@@ -31,6 +31,7 @@
 
 extern "C" int angelica_read_fw_file(const char *path, void *buf, uint32_t max_len, uint32_t *out_len);
 extern "C" void g510_nvt_touch_link(char *out, size_t len);
+extern "C" void mt6781_cpufreq_ui_activity(void);
 
 /* MT6765 GPIO & TOPCKGEN & INFRACFG */
 #define G510_TOPCKGEN_PA        0x10000000ULL
@@ -694,6 +695,9 @@ NVT36525Touch::readReport(void)
 		}
 	}
 
+	if (next_map != 0 || fDownMap != 0) {
+		mt6781_cpufreq_ui_activity();
+	}
 	if (fLog && next_map != fDownMap) {
 		IOLog("NVT: fingers mask 0x%x -> 0x%x\n", fDownMap, next_map);
 	}

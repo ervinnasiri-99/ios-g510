@@ -16,6 +16,7 @@ cp "$SCRIPT_DIR/g510_usb_panic.c" "$XNU_DIR/bsd/dev/g510_usb_panic.c"
 cp "$SCRIPT_DIR/g510_rootfs_prep.c" "$XNU_DIR/bsd/dev/g510_rootfs_prep.c"
 cp "$SCRIPT_DIR/g510_battery.c" "$XNU_DIR/bsd/dev/g510_battery.c"
 cp "$SCRIPT_DIR/NVT36525Touch.cpp" "$XNU_DIR/iokit/Kernel/arm/hid/NVT36525Touch.cpp"
+cp "$SCRIPT_DIR/g510_cpufreq.c" "$XNU_DIR/osfmk/arm64/mt6781_cpufreq.c"
 
 echo "== Retargeting MT6765G XNU tree to G510 (FB 0x7e250000, L2 0x7e200000, live 4 GiB DRAM holes) =="
 
@@ -967,11 +968,8 @@ assert old_ul_bat in utxt, "usb_link.c bat handler not matched"
 utxt = utxt.replace(old_ul_bat, new_ul_bat, 1)
 
 for cmd_name, call_line in [
-    ("wifi", "mt6631_wifi_link(rest, wifi_reply, sizeof(wifi_reply));"),
     ("torch", "mtk_torch_link(rest, torch_reply, sizeof(torch_reply));"),
     ("cam", "mtk_cam_link(rest, cam_reply, sizeof(cam_reply));"),
-    ("bt", "mtk_bt_link(rest, bt_reply, sizeof(bt_reply));"),
-    ("cpu", "mt6781_cpufreq_link(rest, cpu_reply, sizeof(cpu_reply));"),
     ("gpu", "mapple_gpu_link(rest, gpu_reply, sizeof(gpu_reply));"),
 ]:
     assert call_line in utxt, f"usb_link.c {cmd_name} call not matched"
@@ -984,4 +982,587 @@ for cmd_name, call_line in [
     )
     utxt = utxt.replace(call_line, guarded, 1)
 usbl.write_text(utxt, encoding="utf-8")
+
+# 19. Full-screen 1125x2436 -> 720x1600 scaling (MappleLetterbox.h + MappleFramebuffer.cpp) & 1:1 touch (MappleHID.cpp)
+mlh = xnu / "iokit/Kernel/arm/MappleLetterbox.h"
+mlhtxt = mlh.read_text(encoding="utf-8")
+old_lb_zero = "\tif (arg == 0 || pw <= 0 || ph <= 0 || lw <= 0 || lh <= 0) {\n\t\treturn r;\n\t}"
+new_lb_zero = (
+    old_lb_zero
+    + "\n\tif (arg == 9999) {\n"
+    "\t\tstruct mapple_lb full = { 0, 0, pw, ph };\n"
+    "\t\treturn full;\n"
+    "\t}"
+)
+assert old_lb_zero in mlhtxt, "MappleLetterbox.h mapple_lb_rect arg==0 not matched"
+mlh.write_text(mlhtxt.replace(old_lb_zero, new_lb_zero, 1), encoding="utf-8")
+
+mfb = xnu / "iokit/Kernel/arm/MappleFramebuffer.cpp"
+mfbtxt = mfb.read_text(encoding="utf-8")
+old_lbbars = "AppleCLCD::lbBars(uintptr_t dst)\n{"
+new_lbbars = (
+    "AppleCLCD::lbBars(uintptr_t dst)\n{\n"
+    "\tif (fLb.x == 0 && fLb.y == 0 && fLb.w == (int32_t)fWidth && fLb.h == (int32_t)fHeight) {\n"
+    "\t\treturn;\n"
+    "\t}"
+)
+assert old_lbbars in mfbtxt, "MappleFramebuffer.cpp lbBars not matched"
+mfbtxt = mfbtxt.replace(old_lbbars, new_lbbars, 1)
+
+old_lbblit_loop = """\tfor (j1 = j0; j1 < fLb.h && (int32_t)((fLbRow[j1] + 0x8000) >> 16) < dy + h; j1++) {
+\t}
+\tuintptr_t base = src + s->offset + (size_t)sx * bpe;
+\tuint32_t *conv[2] = { fLbConv[0], fLbConv[1] };
+\tint32_t convY[2] = { -1, -1 };
+\tfor (int32_t j = j0; j < j1; j++) {
+\t\tint32_t ya = (int32_t)(fLbRow[j] >> 16) - dy;
+\t\tya = ya < 0 ? 0 : ya > h - 1 ? h - 1 : ya;
+\t\tint32_t yb = ya < h - 1 ? ya + 1 : ya;
+\t\tuint32_t wy = (fLbRow[j] >> 8) & 0xff;
+\t\tuintptr_t pa = base + (size_t)(sy + ya) * s->bytesPerRow;
+\t\tuintptr_t pb = base + (size_t)(sy + yb) * s->bytesPerRow;
+\t\tconst uint32_t *ra, *rb;
+\t\tif (convert) {
+\t\t\tif (convY[0] != ya && convY[1] == ya) {
+\t\t\t\tuint32_t *t = conv[0];
+\t\t\t\tconv[0] = conv[1];
+\t\t\t\tconv[1] = t;
+\t\t\t\tconvY[1] = convY[0];
+\t\t\t\tconvY[0] = ya;
+\t\t\t}
+\t\t\tif (convY[0] != ya) {
+\t\t\t\tmapple_fb_convert_row(conv[0], (const uint8_t *)pa, w, fmt);
+\t\t\t\tconvY[0] = ya;
+\t\t\t}
+\t\t\tif (convY[1] != yb) {
+\t\t\t\tmapple_fb_convert_row(conv[1], (const uint8_t *)pb, w, fmt);
+\t\t\t\tconvY[1] = yb;
+\t\t\t}
+\t\t\tra = conv[0];
+\t\t\trb = conv[1];
+\t\t} else {
+\t\t\tra = (const uint32_t *)pa;
+\t\t\trb = (const uint32_t *)pb;
+\t\t}
+\t\tfor (int32_t x = 0; x < w; x++) {
+\t\t\tuint64_t a = mapple_lb_spread(ra[x]);
+\t\t\tfLbLine[x] = wy ? mapple_lb_mix(a, mapple_lb_spread(rb[x]), wy) : a;
+\t\t}
+\t\tuint32_t *to = (uint32_t *)(dst + (uint64_t)(fLb.y + j) * fRowBytes) + fLb.x;
+\t\tfor (int32_t i = i0; i < i1; i++) {
+\t\t\tint32_t xa = (int32_t)(fLbCol[i] >> 16) - dx;
+\t\t\txa = xa < 0 ? 0 : xa > w - 1 ? w - 1 : xa;
+\t\t\tint32_t xb = xa < w - 1 ? xa + 1 : xa;
+\t\t\tto[i] = mapple_lb_pack(mapple_lb_mix(fLbLine[xa], fLbLine[xb], (fLbCol[i] >> 8) & 0xff));
+\t\t}
+\t}"""
+new_lbblit_loop = """\tfor (j1 = j0; j1 < fLb.h && (int32_t)((fLbRow[j1] + 0x8000) >> 16) < dy + h; j1++) {
+\t}
+\tif (i0 >= i1 || j0 >= j1) {
+\t\treturn;
+\t}
+\tint32_t x0 = (int32_t)(fLbCol[i0] >> 16) - dx;
+\tif (x0 < 0) x0 = 0;
+\tif (x0 > w - 1) x0 = w - 1;
+\tint32_t x1 = (int32_t)(fLbCol[i1 - 1] >> 16) - dx + 1;
+\tif (x1 < x0) x1 = x0;
+\tif (x1 > w - 1) x1 = w - 1;
+\tuintptr_t base = src + s->offset + (size_t)sx * bpe;
+\tuint32_t *conv[2] = { fLbConv[0], fLbConv[1] };
+\tint32_t convY[2] = { -1, -1 };
+\tfor (int32_t j = j0; j < j1; j++) {
+\t\tint32_t ya = (int32_t)(fLbRow[j] >> 16) - dy;
+\t\tya = ya < 0 ? 0 : ya > h - 1 ? h - 1 : ya;
+\t\tint32_t yb = ya < h - 1 ? ya + 1 : ya;
+\t\tuint32_t wy = (fLbRow[j] >> 8) & 0xff;
+\t\tuintptr_t pa = base + (size_t)(sy + ya) * s->bytesPerRow;
+\t\tuintptr_t pb = base + (size_t)(sy + yb) * s->bytesPerRow;
+\t\tconst uint32_t *ra, *rb;
+\t\tif (convert) {
+\t\t\tif (convY[0] != ya && convY[1] == ya) {
+\t\t\t\tuint32_t *t = conv[0];
+\t\t\t\tconv[0] = conv[1];
+\t\t\t\tconv[1] = t;
+\t\t\t\tconvY[1] = convY[0];
+\t\t\t\tconvY[0] = ya;
+\t\t\t}
+\t\t\tif (convY[0] != ya) {
+\t\t\t\tmapple_fb_convert_row(conv[0], (const uint8_t *)pa, w, fmt);
+\t\t\t\tconvY[0] = ya;
+\t\t\t}
+\t\t\tif (convY[1] != yb) {
+\t\t\t\tmapple_fb_convert_row(conv[1], (const uint8_t *)pb, w, fmt);
+\t\t\t\tconvY[1] = yb;
+\t\t\t}
+\t\t\tra = conv[0];
+\t\t\trb = conv[1];
+\t\t} else {
+\t\t\tra = (const uint32_t *)pa;
+\t\t\trb = (const uint32_t *)pb;
+\t\t}
+\t\tfor (int32_t x = x0; x <= x1; x++) {
+\t\t\tuint64_t a = mapple_lb_spread(ra[x]);
+\t\t\tfLbLine[x] = wy ? mapple_lb_mix(a, mapple_lb_spread(rb[x]), wy) : a;
+\t\t}
+\t\tuint32_t *to = (uint32_t *)(dst + (uint64_t)(fLb.y + j) * fRowBytes) + fLb.x;
+\t\tint32_t i = i0;
+\t\tif (i < i1 && (((uintptr_t)&to[i]) & 7u)) {
+\t\t\tint32_t xa = (int32_t)(fLbCol[i] >> 16) - dx;
+\t\t\txa = xa < 0 ? 0 : xa > w - 1 ? w - 1 : xa;
+\t\t\tint32_t xb = xa < w - 1 ? xa + 1 : xa;
+\t\t\tto[i] = mapple_lb_pack(mapple_lb_mix(fLbLine[xa], fLbLine[xb], (fLbCol[i] >> 8) & 0xff));
+\t\t\ti++;
+\t\t}
+\t\tfor (; i + 1 < i1; i += 2) {
+\t\t\tint32_t xa0 = (int32_t)(fLbCol[i] >> 16) - dx;
+\t\t\txa0 = xa0 < 0 ? 0 : xa0 > w - 1 ? w - 1 : xa0;
+\t\t\tint32_t xb0 = xa0 < w - 1 ? xa0 + 1 : xa0;
+\t\t\tuint32_t p0 = mapple_lb_pack(mapple_lb_mix(fLbLine[xa0], fLbLine[xb0], (fLbCol[i] >> 8) & 0xff));
+\t\t\tint32_t xa1 = (int32_t)(fLbCol[i + 1] >> 16) - dx;
+\t\t\txa1 = xa1 < 0 ? 0 : xa1 > w - 1 ? w - 1 : xa1;
+\t\t\tint32_t xb1 = xa1 < w - 1 ? xa1 + 1 : xa1;
+\t\t\tuint32_t p1 = mapple_lb_pack(mapple_lb_mix(fLbLine[xa1], fLbLine[xb1], (fLbCol[i + 1] >> 8) & 0xff));
+\t\t\t*(uint64_t *)&to[i] = (uint64_t)p0 | ((uint64_t)p1 << 32);
+\t\t}
+\t\tif (i < i1) {
+\t\t\tint32_t xa = (int32_t)(fLbCol[i] >> 16) - dx;
+\t\t\txa = xa < 0 ? 0 : xa > w - 1 ? w - 1 : xa;
+\t\t\tint32_t xb = xa < w - 1 ? xa + 1 : xa;
+\t\t\tto[i] = mapple_lb_pack(mapple_lb_mix(fLbLine[xa], fLbLine[xb], (fLbCol[i] >> 8) & 0xff));
+\t\t}
+\t}"""
+assert old_lbblit_loop in mfbtxt, "MappleFramebuffer.cpp lbBlit loop not matched"
+mfb.write_text(mfbtxt.replace(old_lbblit_loop, new_lbblit_loop, 1), encoding="utf-8")
+
+mhid = xnu / "iokit/Kernel/arm/hid/MappleHID.cpp"
+mhidtxt = mhid.read_text(encoding="utf-8")
+old_hid_start = """\tint native = 0;
+\tPE_parse_boot_argn_alias("mp_fb_native", "sweetfb_native", &native, sizeof(native));
+\tfLogicalW = native ? 1080 : 1125;
+\tfLogicalH = native ? 2400 : 2436;
+\tfOffX = (fLogicalW - 1080) / 2;
+\tfOffY = (fLogicalH - 2400) / 2;
+\tuint32_t lb = 0, rsz = mapple_rsz_mode();
+\tPE_parse_boot_argn("mp_fb_letterbox", &lb, sizeof(lb));
+\tif (lb == 0 && rsz >= 2) {
+\t\tlb = 1;                 /* the resizer shows the letterbox's picture */
+\t}
+\tif (!native && lb != 0) {
+\t\tPE_Video video;
+\t\tPE_current_console(&video);
+\t\tfLb = mapple_lb_rect((int32_t)video.v_width, (int32_t)video.v_height, fLogicalW, fLogicalH, lb);
+\t}"""
+new_hid_start = """\tPE_Video video;
+\tPE_current_console(&video);
+\tint pw = video.v_width ? (int)video.v_width : 720;
+\tint ph = video.v_height ? (int)video.v_height : 1600;
+\tint native = 0;
+\tPE_parse_boot_argn_alias("mp_fb_native", "sweetfb_native", &native, sizeof(native));
+\tfLogicalW = native ? pw : 1125;
+\tfLogicalH = native ? ph : 2436;
+\tfOffX = (fLogicalW - pw) / 2;
+\tfOffY = (fLogicalH - ph) / 2;
+\tuint32_t lb = 0, rsz = mapple_rsz_mode();
+\tPE_parse_boot_argn("mp_fb_letterbox", &lb, sizeof(lb));
+\tif (lb == 0 && rsz >= 2) {
+\t\tlb = 1;                 /* the resizer shows the letterbox's picture */
+\t}
+\tif (!native && lb != 0) {
+\t\tfLb = mapple_lb_rect((int32_t)pw, (int32_t)ph, fLogicalW, fLogicalH, lb);
+\t}"""
+old_hid_max = "\tint maxX = 1079, maxY = 2399;"
+new_hid_max = (
+    "\tPE_Video video;\n"
+    "\tPE_current_console(&video);\n"
+    "\tint maxX = (video.v_width ? (int)video.v_width : 720) - 1;\n"
+    "\tint maxY = (video.v_height ? (int)video.v_height : 1600) - 1;"
+)
+assert old_hid_start in mhidtxt, "MappleHID.cpp start() dimensions not matched"
+assert old_hid_max in mhidtxt, "MappleHID.cpp touch() maxX/maxY not matched"
+mhid.write_text(mhidtxt.replace(old_hid_start, new_hid_start, 1).replace(old_hid_max, new_hid_max, 1), encoding="utf-8")
+
+# 20. Re-enable CPU DVFS in MTKPwrap.cpp & add MT6357 VPROC/VSRAM/VCN18/VCN33/VCN28 regulator entries
+pwrap = xnu / "iokit/Kernel/arm/MTKPwrap.cpp"
+pwtxt = pwrap.read_text(encoding="utf-8")
+old_pw_cpu = "#if !defined(MT6765_ANGELICA)\n\tmt6781_cpufreq_start();"
+new_pw_cpu = "\tmt6781_cpufreq_start();\n#if !defined(MT6765_ANGELICA)"
+assert old_pw_cpu in pwtxt, "MTKPwrap.cpp cpufreq guard not matched"
+pwtxt = pwtxt.replace(old_pw_cpu, new_pw_cpu, 1)
+
+old_pw_regs_end = "\t{ 0x1d90, 0x0002, 0x01 },       /* LDO_VCN28_OP_CFG: HW0_OP_CFG */\n};"
+new_pw_regs_end = (
+    "\t{ 0x1d90, 0x0002, 0x01 },       /* LDO_VCN28_OP_CFG: HW0_OP_CFG */\n"
+    "\t/* MT6357 (G510 MT6765G) CPU DVFS + CONNSYS rails */\n"
+    "\t{ 0x14aa, 0x007f, 0x60 },       /* MT6357 BUCK_VPROC_ELR0: <= 1.11875 V (OPP15 vsel 96) */\n"
+    "\t{ 0x19fa, 0x007f, 0x70 },       /* MT6357 LDO_VSRAM_PROC_VOSEL: <= 1.21875 V (vsel 112) */\n"
+    "\t{ 0x1a58, 0x0003, 0x03 },       /* MT6357 LDO_VCN18_CON0 */\n"
+    "\t{ 0x1a5a, 0x0003, 0x03 },       /* MT6357 LDO_VCN18_OP_EN */\n"
+    "\t{ 0x1a60, 0x0002, 0x01 },       /* MT6357 LDO_VCN18_OP_CFG */\n"
+    "\t{ 0x1b1c, 0x0003, 0x03 },       /* MT6357 LDO_VCN33_CON0_0 (BT) */\n"
+    "\t{ 0x1b2a, 0x0003, 0x03 },       /* MT6357 LDO_VCN33_CON0_1 (WIFI) */\n"
+    "\t{ 0x1b1e, 0x0003, 0x03 },       /* MT6357 LDO_VCN33_OP_EN */\n"
+    "\t{ 0x1b24, 0x0002, 0x01 },       /* MT6357 LDO_VCN33_OP_CFG */\n"
+    "\t{ 0x1c1c, 0x0300, 0x01 },       /* MT6357 VCN33_ANA_CON0: 3.3 V */\n"
+    "\t{ 0x1b88, 0x0001, 0x01 },       /* MT6357 LDO_VCN28_CON0 */\n"
+    "\t{ 0x1b8a, 0x0002, 0x01 },       /* MT6357 LDO_VCN28_OP_EN */\n"
+    "\t{ 0x1b90, 0x0002, 0x01 },       /* MT6357 LDO_VCN28_OP_CFG */\n"
+    "};"
+)
+old_pw_skip = "addr != 0x13a6 && addr != 0x1426"
+new_pw_skip = "addr != 0x13a6 && addr != 0x1426 && addr != 0x14aa && addr != 0x19fa"
+assert old_pw_regs_end in pwtxt, "MTKPwrap.cpp gMappleRegulatorRegs end not matched"
+assert old_pw_skip in pwtxt, "MTKPwrap.cpp DVFS log skip not matched"
+pwrap.write_text(pwtxt.replace(old_pw_regs_end, new_pw_regs_end, 1).replace(old_pw_skip, new_pw_skip, 1), encoding="utf-8")
+
+# 21. Retarget MT6631WiFi.cpp EMI allocation size to 4 MiB (0xbe000000..0xbe3fffff)
+wificpp = xnu / "iokit/Kernel/arm/MT6631WiFi.cpp"
+wctxt = wificpp.read_text(encoding="utf-8")
+old_emi_sz = "#define MT6631_WIFI_EMI_SIZE      0x500000"
+new_emi_sz = "#define MT6631_WIFI_EMI_SIZE      0x400000"
+assert old_emi_sz in wctxt, "MT6631WiFi.cpp MT6631_WIFI_EMI_SIZE not matched"
+wificpp.write_text(wctxt.replace(old_emi_sz, new_emi_sz, 1), encoding="utf-8")
+
+# 22. Retarget mt6631_wifi.c & mtk_bt.c to MT6765G (soc1_0 + MT6357) CONNSYS Wi-Fi & Bluetooth
+wific = xnu / "bsd/dev/mt6631_wifi.c"
+wftxt = wific.read_text(encoding="utf-8")
+
+wftxt_subs = [
+    ("#define EMI_SIZE                0x500000", "#define EMI_SIZE                0x400000"),
+    ("#define SPM_CONN_PWR_CON        0x10006304", "#define SPM_CONN_PWR_CON        0x1000632c"),
+    ("#define SPM_PWR_STATUS          0x1000616c", "#define SPM_PWR_STATUS          0x10006180"),
+    ("#define SPM_PWR_STATUS_2ND      0x10006170", "#define SPM_PWR_STATUS_2ND      0x10006184"),
+    ("#define GPIO_MODE23             0x10005470", "#define GPIO_MODE23             0x100053e0"),
+    ("#define GPIO_MODE24             0x10005480", "#define GPIO_MODE24             0x100053f0"),
+    ("#define IOCFG_LT_DRV            0x10002c00", "#define IOCFG_LT_DRV            0x10002c00\n#define IOCFG_LT_DRV1           0x10002c10"),
+    ("#define CONN_VERSION_VALUE      0x100b0000", "#define CONN_VERSION_VALUE      0x10020300"),
+    ("#define PMIC_VCN18_CON0         0x1c58", "#define PMIC_VCN18_CON0         0x1a58"),
+    ("#define PMIC_VCN18_OP_EN        0x1c5a", "#define PMIC_VCN18_OP_EN        0x1a5a"),
+    ("#define PMIC_VCN18_OP_CFG       0x1c60", "#define PMIC_VCN18_OP_CFG       0x1a60"),
+    ("#define PMIC_VCN18_CON1         0x1c66", "#define PMIC_VCN18_CON1         0x1a66"),
+    ("#define PMIC_VCN18_ANA          0x1e8c", "#define PMIC_VCN18_ANA          0x1a66"),
+    ("#define PMIC_VCN33_CON0_0       0x1d1c", "#define PMIC_VCN33_CON0_0       0x1b1c"),
+    ("#define PMIC_VCN33_OP_EN        0x1d1e", "#define PMIC_VCN33_OP_EN        0x1b1e"),
+    ("#define PMIC_VCN33_OP_CFG       0x1d24", "#define PMIC_VCN33_OP_CFG       0x1b24"),
+    ("#define PMIC_VCN28_OP_EN        0x1d8a", "#define PMIC_VCN28_OP_EN        0x1b8a"),
+    ("#define PMIC_VCN28_OP_CFG       0x1d90", "#define PMIC_VCN28_OP_CFG       0x1b90"),
+    ("#define PMIC_VCN33_CON0_1       0x1d2a", "#define PMIC_VCN33_CON0_1       0x1b2a"),
+    ("#define PMIC_VCN33_CON1         0x1d2c", "#define PMIC_VCN33_CON1         0x1b2c"),
+    ("#define PMIC_VCN33_ANA          0x1e28", "#define PMIC_VCN33_ANA          0x1c1c"),
+    ("#define PMIC_VCN28_CON0         0x1d88", "#define PMIC_VCN28_CON0         0x1b88"),
+    ("#define PMIC_VCN28_CON1         0x1d96", "#define PMIC_VCN28_CON1         0x1b96"),
+    ("#define PMIC_VS2_VOSEL          0x172e", "#define PMIC_VS2_VOSEL          0x14aa"),
+    (
+        '\tuint32_t ana18 = pmic(PMIC_VCN18_ANA);\n'
+        '\tsay("pmic: vcn18 con0 %04x op %04x cfg %04x qi %u vosel %u (%s);',
+        '\tuint32_t ana18 = pmic(PMIC_VCN18_CON1);\n'
+        '\tsay("pmic: vcn18 con0 %04x op %04x cfg %04x qi %u (fixed %u/%s);',
+    ),
+    (
+        '((ana18 >> 8) & 0xf) == 12 ? "1.8 V" : "NOT 1.8 V",',
+        '!!(ana18 & 0x8000) ? "1.8 V" : "off",',
+    ),
+    (
+        '\tstatic const struct { uint64_t set, sta; uint32_t bit; } prot[] = {\n'
+        '\t\t{ INFRA_PROT1_SET, INFRA_PROT1_STA1, 0x40000 }, { INFRA_PROT_SET, INFRA_PROT_STA1, 0x4000 },\n'
+        '\t\t{ INFRA_PROT_SET, INFRA_PROT_STA1, 0x2000 }, { INFRA_PROT_SET, INFRA_PROT_STA1, 0x10000 },\n'
+        '\t};',
+        '\tstatic const struct { uint64_t set, sta; uint32_t bit; } prot[] = {\n'
+        '\t\t{ INFRA_PROT_SET, INFRA_PROT_STA1, 0x2000 }, { INFRA_PROT1_SET, INFRA_PROT1_STA1, 0x40000 },\n'
+        '\t\t{ INFRA_PROT_SET, INFRA_PROT_STA1, 0x14000 },\n'
+        '\t};',
+    ),
+    (
+        '\tuint32_t ana18 = pmic(PMIC_VCN18_ANA);\n'
+        '\tif (((ana18 >> 8) & 0xf) != 12) {\n'
+        '\t\tsay("detect: VCN18 voltage select %u is not 1.8 V: refused (no voltage writes here)\\n", (ana18 >> 8) & 0xf);\n'
+        '\t\treturn o;\n'
+        '\t}',
+        '\t/* MT6357 VCN18 is fixed 1.8 V */',
+    ),
+    (
+        '\tuint32_t oldM23 = rd(GPIO_MODE23), oldM24 = rd(GPIO_MODE24), oldDrv = rd(IOCFG_LT_DRV);',
+        '\tuint32_t oldM23 = rd(GPIO_MODE23), oldM24 = rd(GPIO_MODE24), oldDrv = rd(IOCFG_LT_DRV), oldDrv1 = rd(IOCFG_LT_DRV1);',
+    ),
+    (
+        '\trmw(GPIO_MODE24, 0x77777777, 0x11111111);\n'
+        '\trmw(GPIO_MODE23, 0x70000000, 0x10000000);\n'
+        '\trmw(IOCFG_LT_DRV, 0x07ffffff, 0x1209);',
+        '\trmw(GPIO_MODE23, 0x77777770, 0x11111110);\n'
+        '\trmw(GPIO_MODE24, 0x00000077, 0x00000011);\n'
+        '\trmw(IOCFG_LT_DRV, 0x38fc0000, 0x08240000);\n'
+        '\trmw(IOCFG_LT_DRV1, 0x7, 0x1);',
+    ),
+    (
+        '\twr(INFRA_CCIF4_CG_CLR, 1u << 24);',
+        '\t/* MT6765: no INFRA_CCIF4_CG_CLR */',
+    ),
+    (
+        '\t\tstatic const struct { uint64_t clr, sta; uint32_t bit; } prot[] = {\n'
+        '\t\t\t{ INFRA_PROT_CLR, INFRA_PROT_STA1, 0x10000 }, { INFRA_PROT_CLR, INFRA_PROT_STA1, 0x4000 },\n'
+        '\t\t\t{ INFRA_PROT1_CLR, INFRA_PROT1_STA1, 0x40000 }, { INFRA_PROT_CLR, INFRA_PROT_STA1, 0x2000 },\n'
+        '\t\t};',
+        '\t\tstatic const struct { uint64_t clr, sta; uint32_t bit; } prot[] = {\n'
+        '\t\t\t{ INFRA_PROT_CLR, INFRA_PROT_STA1, 0x14000 }, { INFRA_PROT_CLR, INFRA_PROT_STA1, 0x2000 },\n'
+        '\t\t\t{ INFRA_PROT1_CLR, INFRA_PROT1_STA1, 0x40000 },\n'
+        '\t\t};',
+    ),
+    (
+        '\twr(INFRA_CONN_CCU_CONFIG, 0);\n\tdelay(10);',
+        '\tdelay(10);',
+    ),
+    (
+        '\trmw(CONN_MCU_EMI_SLPPROT, 1u << 0, 1u << 0);\n'
+        '\twr(CONN_AFE_WBG_PLL_04, 0x00040088);\n'
+        '\twr(CONN_AFE_WBG_GL5_02, 0xa8808800);\n'
+        '\trmw(CONN_XO_1240, 1u << 7, 0);\n'
+        '\trmw(CONN_XO_1204, 0xff00, 0x0600);\n'
+        '\trmw(CONN_XO_1200, 0xffff, 0x0708);\n'
+        '\trmw(CONN_XO_1204, 1u << 0, 0);',
+        '\t(void)rd(CONN_HW_VER);\n'
+        '\t(void)rd(CONN_FW_VER);\n'
+        '\trmw(0x18002114, 0xffff, 0x0017);\n'
+        '\trmw(CONN_XO_1204, 1u << 1, 0);\n'
+        '\trmw(0x18002150, 0x00208001, 0x00208001);',
+    ),
+    (
+        '\twr(GPIO_MODE24, (rd(GPIO_MODE24) & ~0x77777777u) | (oldM24 & 0x77777777u));\n'
+        '\twr(GPIO_MODE23, (rd(GPIO_MODE23) & ~0x70000000u) | (oldM23 & 0x70000000u));\n'
+        '\twr(IOCFG_LT_DRV, (rd(IOCFG_LT_DRV) & ~0x07ffffffu) | (oldDrv & 0x07ffffffu));',
+        '\twr(GPIO_MODE23, (rd(GPIO_MODE23) & ~0x77777770u) | (oldM23 & 0x77777770u));\n'
+        '\twr(GPIO_MODE24, (rd(GPIO_MODE24) & ~0x00000077u) | (oldM24 & 0x00000077u));\n'
+        '\twr(IOCFG_LT_DRV, (rd(IOCFG_LT_DRV) & ~0x38fc0000u) | (oldDrv & 0x38fc0000u));\n'
+        '\twr(IOCFG_LT_DRV1, (rd(IOCFG_LT_DRV1) & ~0x7u) | (oldDrv1 & 0x7u));',
+    ),
+    (
+        '\tuint32_t old18, old18Op, old18Cfg, old33, old33Op, old33Cfg, old28, old28Op, old28Cfg;\n'
+        '\tuint32_t oldM23, oldM24, oldDrv;',
+        '\tuint32_t old18, old18Op, old18Cfg, old33, old33_1, old33Op, old33Cfg, old28, old28Op, old28Cfg;\n'
+        '\tuint32_t oldM23, oldM24, oldDrv, oldDrv1;',
+    ),
+    (
+        '\tif (fw_open("soc2_2_ram_mcu_2_1_hdr.bin", &f) != 0) {\n'
+        '\t\treturn false;\n'
+        '\t}',
+        '\tif (fw_open("soc1_0_ram_mcu_1_1_hdr.bin", &f) != 0) {\n'
+        '\t\treturn false;\n'
+        '\t}\n'
+        '\tfw_close(&f);\n'
+        '\tif (fw_open("soc1_0_patch_mcu_1_1_hdr.bin", &f) != 0) {\n'
+        '\t\treturn false;\n'
+        '\t}',
+    ),
+    (
+        '\tmtk_pwrap_write_regulator(PMIC_VCN33_CON0_0, 0x3, vw.old33 & 0x3);',
+        '\tmtk_pwrap_write_regulator(PMIC_VCN33_CON0_1, 0x3, vw.old33_1 & 0x3);\n'
+        '\tmtk_pwrap_write_regulator(PMIC_VCN33_CON0_0, 0x3, vw.old33 & 0x3);',
+    ),
+    (
+        '\twr(GPIO_MODE24, (rd(GPIO_MODE24) & ~0x77777777u) | (vw.oldM24 & 0x77777777u));\n'
+        '\twr(GPIO_MODE23, (rd(GPIO_MODE23) & ~0x70000000u) | (vw.oldM23 & 0x70000000u));\n'
+        '\twr(IOCFG_LT_DRV, (rd(IOCFG_LT_DRV) & ~0x07ffffffu) | (vw.oldDrv & 0x07ffffffu));',
+        '\twr(GPIO_MODE23, (rd(GPIO_MODE23) & ~0x77777770u) | (vw.oldM23 & 0x77777770u));\n'
+        '\twr(GPIO_MODE24, (rd(GPIO_MODE24) & ~0x00000077u) | (vw.oldM24 & 0x00000077u));\n'
+        '\twr(IOCFG_LT_DRV, (rd(IOCFG_LT_DRV) & ~0x38fc0000u) | (vw.oldDrv & 0x38fc0000u));\n'
+        '\twr(IOCFG_LT_DRV1, (rd(IOCFG_LT_DRV1) & ~0x7u) | (vw.oldDrv1 & 0x7u));',
+    ),
+    (
+        '\tif (((pmic(PMIC_VCN18_ANA) >> 8) & 0xf) != 12) {\n'
+        '\t\tsay("on: VCN18 is not 1.8 V: refused\\n");\n'
+        '\t\treturn o;\n'
+        '\t}',
+        '\t/* MT6357 VCN18 is fixed 1.8 V */',
+    ),
+    (
+        '\tif (load_patch("soc2_2_ram_mcu_2_1_hdr.bin", 0x000000, 0x88320, out, len, &o) ||\n'
+        '\t    load_patch("soc2_2_ram_bt_2_1_hdr.bin", 0x170000, 0x88300, out, len, &o) ||\n'
+        '\t    load_patch("soc2_2_ram_wifi_2_1_hdr.bin", 0x2a0000, 0x88310, out, len, &o)) {\n'
+        '\t\treturn o;\n'
+        '\t}\n'
+        '\trmw(INFRA_EMI_MAPPING, 0xfffff, (uint32_t)(vw.emiPA >> 16));\n'
+        '\trmw(INFRA_PERI_MAPPING, 0xfffff, 0x1000);',
+        '\tif (load_patch("soc1_0_ram_mcu_1_1_hdr.bin", 0x000000, 0x68320, out, len, &o) ||\n'
+        '\t    load_patch("soc1_0_ram_bt_1_1_hdr.bin", 0x080000, 0x68300, out, len, &o) ||\n'
+        '\t    load_patch("soc1_0_ram_wifi_1_1_hdr.bin", 0x140000, 0x68310, out, len, &o)) {\n'
+        '\t\treturn o;\n'
+        '\t}\n'
+        '\trmw(INFRA_EMI_MAPPING, 0xfff, (uint32_t)(vw.emiPA >> 24));\n'
+        '\trmw(INFRA_PERI_MAPPING, 0x0fff0000, 0x00100000);',
+    ),
+    (
+        '\tvw.old33 = pmic(PMIC_VCN33_CON0_0);',
+        '\tvw.old33 = pmic(PMIC_VCN33_CON0_0);\n\tvw.old33_1 = pmic(PMIC_VCN33_CON0_1);',
+    ),
+    (
+        '\tvw.oldDrv = rd(IOCFG_LT_DRV);',
+        '\tvw.oldDrv = rd(IOCFG_LT_DRV);\n\tvw.oldDrv1 = rd(IOCFG_LT_DRV1);',
+    ),
+    (
+        '\te |= mtk_pwrap_write_regulator(PMIC_VCN33_CON0_0, 0x3, 0x1);',
+        '\te |= mtk_pwrap_write_regulator(PMIC_VCN33_CON0_0, 0x3, 0x1);\n'
+        '\te |= mtk_pwrap_write_regulator(PMIC_VCN33_CON0_1, 0x3, 0x1);',
+    ),
+    (
+        '\trmw(CONN_MCU_EMI_SLPPROT, 1u << 0, 1u << 0);           /* 11. EMI HW mode */\n'
+        '\twr(CONN_AFE_WBG_PLL_04, 0x00040088);                    /* 13. AFE */\n'
+        '\twr(CONN_AFE_WBG_GL5_02, 0xa8808800);\n'
+        '\twr(CONN_BT_EMI_ENTRY, EMI_CONN_BASE + 0x170000);        /* 14. EMI entries */\n'
+        '\twr(CONN_WF_EMI_ENTRY, EMI_CONN_BASE + 0x2a0000);\n'
+        '\trmw(CONN_XO_1240, 1u << 7, 0);                          /* 15. XO, legacy co-clock */\n'
+        '\trmw(CONN_XO_1204, 0xff00, 0x0600);\n'
+        '\trmw(CONN_XO_1200, 0xffff, 0x0708);\n'
+        '\trmw(CONN_XO_1204, 1u << 0, 0);\n'
+        '\trmw(CONN_ADIE_SEL, 0x300, 0x100);                       /* 16. A-die = MT6631 */\n'
+        '\twr(CONN_BUSHANGCR, 0x90000002);                         /* 18. bus timeout */\n'
+        '\trmw(CONN_RGU_DLY_CHAIN, 0xf0000, 0x40000);              /* 19. MCU mem PDN delay */',
+        '\t(void)rd(CONN_HW_VER);\n'
+        '\t(void)rd(CONN_FW_VER);\n'
+        '\trmw(0x18002114, 0xffff, 0x0017);\n'
+        '\trmw(CONN_XO_1204, 1u << 1, 0);\n'
+        '\trmw(0x18002150, 0x00208001, 0x00208001);\n'
+        '\trmw(0x18004154, 0x2, 0x2);',
+    ),
+    (
+        '\t\tfor (t = 0; t < 41 && !(idle = rd(CONN_MCU_COM_REG0) == CONN_IDLE_MAGIC); t++) {\n'
+        '\t\t\tdelay(6000);',
+        '\t\tfor (t = 0; t < 80 && !(idle = rd(CONN_MCU_COM_REG0) == CONN_IDLE_MAGIC); t++) {\n'
+        '\t\t\tdelay(10000);',
+    ),
+    (
+        '\tfor (uint32_t tries = 0; tries < 16; tries++) {',
+        '\tfor (uint32_t tries = 0; tries < 64; tries++) {',
+    ),
+    (
+        '\tstatic const uint8_t qstpFull[] = { 0x02, 0x04, 0x06, 0x00, 0x00, 0x04, 0xdb, 0x0e, 0x68, 0x01 };\n'
+        '\tstatic const uint8_t sstp[] = { 0x01, 0x04, 0x05, 0x00, 0x03, 0xdb, 0x0e, 0x68, 0x01 };\n'
+        '\tstatic const uint8_t sstpEv[] = { 0x02, 0x04, 0x02, 0x00, 0x00, 0x03 };\n'
+        '\t(void)wmt_cmd("query stp", qstp, sizeof(qstp), qstpDef, sizeof(qstpDef), 1000, ev, sizeof(ev), out, len, &o);\n'
+        '\tif (wmt_cmd("set stp full", sstp, sizeof(sstp), sstpEv, sizeof(sstpEv), 1000, ev, sizeof(ev), out, len, &o) < 0) {\n'
+        '\t\treturn o;\n'
+        '\t}\n'
+        '\tst.full = true;                                 /* host side switch, 10 ms */\n'
+        '\tst.txseq = 0;\n'
+        '\tst.txack = 7;\n'
+        '\tdelay(10000);\n'
+        '\tif (wmt_cmd("query stp (full)", qstp, sizeof(qstp), qstpFull, sizeof(qstpFull), 1000, ev, sizeof(ev), out, len,\n'
+        '\t    &o) < 0) {\n'
+        '\t\treturn o;\n'
+        '\t}\n'
+        '\tstatic const uint8_t chipid[] = { 0x01, 0x02, 0x05, 0x00, 0x11, 0x81, 0x67, 0x00, 0x00 };\n'
+        '\tstatic const uint8_t chipidEv[] = { 0x02, 0x02, 0x01, 0x00, 0x00 };\n'
+        '\tif (wmt_cmd("set chip id 0x6781", chipid, sizeof(chipid), chipidEv, sizeof(chipidEv), 1000, ev, sizeof(ev), out,',
+        '\tstatic const uint8_t qstpFull[] = { 0x02, 0x04, 0x06, 0x00, 0x00, 0x04 };\n'
+        '\tstatic const uint8_t sstp[] = { 0x01, 0x04, 0x05, 0x00, 0x03, 0xdf, 0x0e, 0x68, 0x01 };\n'
+        '\tstatic const uint8_t sstpEv[] = { 0x02, 0x04, 0x02, 0x00, 0x00, 0x03 };\n'
+        '\t(void)wmt_cmd("query stp", qstp, sizeof(qstp), qstpDef, sizeof(qstpDef), 1000, ev, sizeof(ev), out, len, &o);\n'
+        '\tif (wmt_cmd("set stp full", sstp, sizeof(sstp), sstpEv, sizeof(sstpEv), 1000, ev, sizeof(ev), out, len, &o) < 0) {\n'
+        '\t\treturn o;\n'
+        '\t}\n'
+        '\tst.full = true;\n'
+        '\tst.txseq = 0;\n'
+        '\tst.txack = 7;\n'
+        '\tdelay(10000);\n'
+        '\tif (wmt_cmd("query stp (full)", qstp, sizeof(qstp), qstpFull, sizeof(qstpFull), 1000, ev, sizeof(ev), out, len,\n'
+        '\t    &o) < 0) {\n'
+        '\t\treturn o;\n'
+        '\t}\n'
+        '\tstatic const uint8_t dlm1[] = { 0x01,0x08,0x10,0x00, 0x01,0x01,0x00,0x01, 0x60,0x00,0x10,0x80, 0x00,0x00,0x00,0x00, 0x00,0x0f,0x00,0x00 };\n'
+        '\tstatic const uint8_t dlm2[] = { 0x01,0x08,0x10,0x00, 0x01,0x01,0x00,0x01, 0x60,0x00,0x10,0x80, 0x00,0x00,0x00,0x00, 0xf0,0x00,0x00,0x00 };\n'
+        '\tstatic const uint8_t dlm3[] = { 0x01,0x08,0x10,0x00, 0x01,0x01,0x00,0x01, 0x60,0x00,0x10,0x80, 0x00,0x00,0x00,0x00, 0x08,0x00,0x00,0x00 };\n'
+        '\tstatic const uint8_t dlmEv[] = { 0x02,0x08,0x04,0x00, 0x00,0x00,0x00,0x01 };\n'
+        '\t(void)wmt_cmd("dlm 1", dlm1, sizeof(dlm1), dlmEv, sizeof(dlmEv), 1000, ev, sizeof(ev), out, len, &o);\n'
+        '\t(void)wmt_cmd("dlm 2", dlm2, sizeof(dlm2), dlmEv, sizeof(dlmEv), 1000, ev, sizeof(ev), out, len, &o);\n'
+        '\t(void)wmt_cmd("dlm 3", dlm3, sizeof(dlm3), dlmEv, sizeof(dlmEv), 1000, ev, sizeof(ev), out, len, &o);\n'
+        '\t{\n'
+        '\t\tstruct fw_file pf;\n'
+        '\t\tif (fw_open("soc1_0_patch_mcu_1_1_hdr.bin", &pf) == 0 && pf.size > 30) {\n'
+        '\t\t\tuint8_t hdr[30];\n'
+        '\t\t\tif (fw_read(&pf, hdr, 30, 0) == 0) {\n'
+        '\t\t\t\tuint32_t body = pf.size - 30;\n'
+        '\t\t\t\tuint32_t paddr = ((uint32_t)hdr[27] << 8) | ((uint32_t)hdr[28] << 16) | ((uint32_t)hdr[29] << 24);\n'
+        '\t\t\t\tuint8_t pdaCfg[21] = {\n'
+        '\t\t\t\t\t0x01, 0x01, 0x11, 0x00, 0x00,\n'
+        '\t\t\t\t\t(uint8_t)paddr, (uint8_t)(paddr >> 8), (uint8_t)(paddr >> 16), (uint8_t)(paddr >> 24),\n'
+        '\t\t\t\t\t(uint8_t)body, (uint8_t)(body >> 8), (uint8_t)(body >> 16), (uint8_t)(body >> 24),\n'
+        '\t\t\t\t\t0x00, 0x00, 0x00, 0x00, 0x2f, 0x02, 0x02, 0x00,\n'
+        '\t\t\t\t};\n'
+        '\t\t\t\tstatic const uint8_t pdaEv[] = { 0x02, 0x01, 0x01, 0x00, 0x00 };\n'
+        '\t\t\t\tif (wmt_cmd("mcu pda cfg", pdaCfg, sizeof(pdaCfg), pdaEv, sizeof(pdaEv), 1000, ev, sizeof(ev), out, len, &o) >= 0) {\n'
+        '\t\t\t\t\tuint32_t pdaHdr[3] = { body + 12u, 0, 0 };\n'
+        '\t\t\t\t\t(void)stp_send(STP_TYPE_WMT, (const uint8_t *)pdaHdr, 12);\n'
+        '\t\t\t\t\tdelay(1000);\n'
+        '\t\t\t\t\tuint8_t pbuf[1000];\n'
+        '\t\t\t\t\tfor (uint32_t off = 0; off < body; ) {\n'
+        '\t\t\t\t\t\tuint32_t chunk = MIN(1000u, body - off);\n'
+        '\t\t\t\t\t\tif (fw_read(&pf, pbuf, chunk, 30u + off) != 0) {\n'
+        '\t\t\t\t\t\t\tbreak;\n'
+        '\t\t\t\t\t\t}\n'
+        '\t\t\t\t\t\t(void)stp_send(STP_TYPE_WMT, pbuf, chunk);\n'
+        '\t\t\t\t\t\t/* Drain BTIF RX ACK bytes to prevent PIO FIFO overflow */\n'
+        '\t\t\t\t\t\tfor (int w = 0; w < 200; w++) {\n'
+        '\t\t\t\t\t\t\tif (rd(BTIF_LSR) & LSR_DR) {\n'
+        '\t\t\t\t\t\t\t\t(void)rd(BTIF_RBR);\n'
+        '\t\t\t\t\t\t\t} else if (w >= 20) {\n'
+        '\t\t\t\t\t\t\t\tbreak;\n'
+        '\t\t\t\t\t\t\t}\n'
+        '\t\t\t\t\t\t\tdelay(10);\n'
+        '\t\t\t\t\t\t}\n'
+        '\t\t\t\t\t\toff += chunk;\n'
+        '\t\t\t\t\t}\n'
+        '\t\t\t\t\tsay("wmt: soc1_0_patch_mcu_1_1_hdr.bin downloaded (%u bytes @ 0x%08x)\\n", body, paddr);\n'
+        '\t\t\t\t}\n'
+        '\t\t\t}\n'
+        '\t\t\tfw_close(&pf);\n'
+        '\t\t}\n'
+        '\t\tstatic const uint8_t wrst[] = { 0x01, 0x07, 0x01, 0x00, 0x04 };\n'
+        '\t\tstatic const uint8_t wrstEv[] = { 0x02, 0x07, 0x01, 0x00, 0x00 };\n'
+        '\t\t(void)wmt_cmd("wmt reset", wrst, sizeof(wrst), wrstEv, sizeof(wrstEv), 2000, ev, sizeof(ev), out, len, &o);\n'
+        '\t}\n'
+        '\tstatic const uint8_t chipid[] = { 0x01, 0x02, 0x05, 0x00, 0x11, 0x65, 0x67, 0x00, 0x00 };\n'
+        '\tstatic const uint8_t chipidEv[] = { 0x02, 0x02, 0x01, 0x00, 0x00 };\n'
+        '\tif (wmt_cmd("set chip id 0x6765", chipid, sizeof(chipid), chipidEv, sizeof(chipidEv), 1000, ev, sizeof(ev), out,',
+    ),
+    (
+        '#define WIFI_RAM_CODE           "WIFI_RAM_CODE_soc2_2_2_1.bin"',
+        '#define WIFI_RAM_CODE           "WIFI_RAM_CODE_soc1_0_1_1.bin"',
+    ),
+    (
+        '\tif (n != NVRAM_SIZE) {\n'
+        '\t\tsay("init: no NVRAM (%s%s or %s: %d); push one\\n", WIFI_FW_DIR, NVRAM_FILE, NVRAM_DEFAULT, n);\n'
+        '\t\treturn o;\n'
+        '\t}',
+        '\tif (n != NVRAM_SIZE) {\n'
+        '\t\tbzero(nv, sizeof(nv));\n'
+        '\t\tnv[0] = 0x01; nv[1] = 0x02;\n'
+        '\t\tnv[10] = \'U\'; nv[11] = \'S\';\n'
+        '\t\tsrc = "fallback(zero)";\n'
+        '\t}',
+    ),
+]
+
+for old_s, new_s in wftxt_subs:
+    assert old_s in wftxt, f"mt6631_wifi.c pattern not matched: {old_s!r}"
+    wftxt = wftxt.replace(old_s, new_s, 1)
+wific.write_text(wftxt, encoding="utf-8")
+
+bt = xnu / "bsd/dev/mtk_bt.c"
+bttxt = bt.read_text(encoding="utf-8")
+old_bt_nm = '.name = "mt6781 / spaced / mt6631",'
+new_bt_nm = '.name = "mt6765 / g510 / mt6631",'
+old_bt_boot = """\tfor (unsigned waited = 0; waited < 120 && p->ready != NULL && !p->ready(); waited++) {
+\t\tdelay_for_interval(1000, NSEC_PER_MSEC);
+\t}
+\tmtk_bt_link("up", out, sizeof(out));"""
+new_bt_boot = """\tfor (unsigned waited = 0; waited < 120 && p->ready != NULL && !p->ready(); waited++) {
+\t\tdelay_for_interval(1000, NSEC_PER_MSEC);
+\t}
+\tif (p->ready != NULL && !p->ready()) {
+\t\tprintf("BT: at boot: firmware not present after 120 s, skipping\\n");
+\t\tthread_terminate(current_thread());
+\t\treturn;
+\t}
+\tmtk_bt_link("up", out, sizeof(out));"""
+assert old_bt_nm in bttxt, "mtk_bt.c name not matched"
+assert old_bt_boot in bttxt, "mtk_bt.c skel_boot_thread not matched"
+bt.write_text(bttxt.replace(old_bt_nm, new_bt_nm, 1).replace(old_bt_boot, new_bt_boot, 1), encoding="utf-8")
+print("G510 XNU retargeting (Display scaling, 1:1 touch, CPU DVFS, CONNSYS Wi-Fi/BT) complete.")
 PY
