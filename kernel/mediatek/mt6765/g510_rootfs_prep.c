@@ -189,6 +189,7 @@ g510_rootfs_prep(void)
 	}
 	(void)mapple_kern_mkdir("/usr/share/firmware/wifi", 0755);
 	(void)mapple_kern_mkdir("/usr/share/firmware/wifi/viva", 0755);
+	(void)mapple_kern_mkdir("/usr/share/firmware/gpu", 0755);
 
 	static const char *const sentinel = "/private/var/db/.g510_gpunone_v1";
 	if (vnode_open(sentinel, FREAD, 0, 0, &vp, ctx) == 0) {

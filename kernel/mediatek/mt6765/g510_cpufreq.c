@@ -5,9 +5,9 @@
  * fast-cluster scheduler preference (`sched_mapple_fast_cpus`).
  *
  * Verified against live G510 `boot_a.img` FDT `/opp_table0..2` and `mt6357-regulator`:
- *   DOM_LL  (CPUs 4..7, max 1800 MHz): ARMPLL_LL_CON1 0x1000c220, MCUCFG 0x0c5307a0
- *   DOM_BIG (CPUs 0..3, max 2301 MHz): ARMPLL_L_CON1  0x1000c210, MCUCFG 0x0c5307a4
- *   DOM_CCI (interconnect, 1051 MHz):  CCIPLL_CON1    0x1000c230, MCUCFG 0x0c5307c0
+ *   DOM_LL  (CPUs 4..7, MP1, max 1800 MHz): ARMPLL_CON1   0x1000c210, MCUCFG 0x102007a4
+ *   DOM_BIG (CPUs 0..3, MP0, max 2301 MHz): ARMPLL_L_CON1 0x1000c220, MCUCFG 0x102007a0
+ *   DOM_CCI (interconnect, 1051 MHz):       CCIPLL_CON1   0x1000c230, MCUCFG 0x102007c0
  *   MT6357 shared VPROC (ELR0 0x14aa, DBG0 0x14a2) + software co-stepped VSRAM_PROC
  *   (VOSEL 0x19fa, DBG0 0x19cc bits [14:8]), uV = 518750 + 6250 * vsel, maintaining
  *   100 mV <= VSRAM - VPROC <= 200 mV (16 <= vsram - vproc <= 32, VSRAM floor 53 = 850 mV).
@@ -37,7 +37,7 @@ struct mapple_opp {
 	uint8_t  pd;
 };
 
-/* CPUs 4..7 (ARMPLL_LL 0x1000c220), 542..1800 MHz active range */
+/* CPUs 4..7 (ARMPLL 0x1000c210, MP1), 542..1800 MHz active range */
 static const struct mapple_opp kBuiltinLL[NOPP] = {
 	{ 1800, 96, 1 }, { 1682, 88, 1 }, { 1579, 81, 1 }, { 1491, 75, 2 },
 	{ 1402, 69, 2 }, { 1314, 63, 2 }, { 1226, 57, 2 }, { 1138, 51, 2 },
@@ -45,7 +45,7 @@ static const struct mapple_opp kBuiltinLL[NOPP] = {
 	{  643, 25, 4 }, {  542, 20, 4 }, {  501, 18, 4 }, {  400, 13, 4 },
 };
 
-/* CPUs 0..3 (ARMPLL_L 0x1000c210), 1085..2301 MHz active range */
+/* CPUs 0..3 (ARMPLL_L 0x1000c220, MP0), 1085..2301 MHz active range */
 static const struct mapple_opp kBuiltinBig[NOPP] = {
 	{ 2301, 96, 1 }, { 2215, 88, 1 }, { 2139, 81, 1 }, { 2074, 75, 1 },
 	{ 2009, 69, 1 }, { 1944, 63, 1 }, { 1879, 57, 1 }, { 1814, 51, 1 },
@@ -67,8 +67,8 @@ static struct mapple_opp kOppLL[NOPP], kOppBig[NOPP], kOppCCI[NOPP];
 static struct mapple_opp *const kOpp[NDOM] = { kOppLL, kOppBig, kOppCCI };
 static const struct mapple_opp *const kBuiltin[NDOM] = { kBuiltinLL, kBuiltinBig, kBuiltinCCI };
 
-static const uint64_t kPllCon1[NDOM] = { 0x1000c220ULL, 0x1000c210ULL, 0x1000c230ULL };
-static const uint64_t kCkDiv[NDOM]   = { 0x0c5307a0ULL, 0x0c5307a4ULL, 0x0c5307c0ULL };
+static const uint64_t kPllCon1[NDOM] = { 0x1000c210ULL, 0x1000c220ULL, 0x1000c230ULL };
+static const uint64_t kCkDiv[NDOM]   = { 0x102007a4ULL, 0x102007a0ULL, 0x102007c0ULL };
 
 #define FHCTL_HP_EN             0x1000ce00ULL
 #define TOPRGU_REQ_MODE         0x10007030ULL
@@ -252,7 +252,7 @@ rails_set(uint32_t want_vp)
 
 	for (int iter = 0; iter < 16 && (cur_vp > want_vp || cur_vs > want_vs); iter++) {
 		bool moved = false;
-		uint32_t nvp = cur_vs > 40u ? cur_vs - 40u : 0u;
+		uint32_t nvp = cur_vs > 32u ? cur_vs - 32u : 0u;
 		if (nvp < want_vp) {
 			nvp = want_vp;
 		}
@@ -561,7 +561,7 @@ init_checks(void)
 	}
 	for (int d = 0; d < NDOM; d++) {
 		uint32_t ck = rd(kCkDiv[d]);
-		if (((ck >> 17) & 0x1fu) != 8u || ((ck >> 9) & 3u) != 1u) {
+		if (((ck >> 17) & 0x1fu) > 8u || ((ck >> 9) & 3u) != 1u) {
 			gWhy = "unexpected MCUCFG CPU clock divider / mux";
 			return false;
 		}

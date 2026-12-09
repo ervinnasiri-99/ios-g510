@@ -15,6 +15,7 @@ cp "$SCRIPT_DIR/g510_bootlog.c" "$XNU_DIR/bsd/dev/g510_bootlog.c"
 cp "$SCRIPT_DIR/g510_usb_panic.c" "$XNU_DIR/bsd/dev/g510_usb_panic.c"
 cp "$SCRIPT_DIR/g510_rootfs_prep.c" "$XNU_DIR/bsd/dev/g510_rootfs_prep.c"
 cp "$SCRIPT_DIR/g510_battery.c" "$XNU_DIR/bsd/dev/g510_battery.c"
+cp "$SCRIPT_DIR/g510_gpu.c" "$XNU_DIR/bsd/dev/g510_gpu.c"
 cp "$SCRIPT_DIR/NVT36525Touch.cpp" "$XNU_DIR/iokit/Kernel/arm/hid/NVT36525Touch.cpp"
 cp "$SCRIPT_DIR/g510_cpufreq.c" "$XNU_DIR/osfmk/arm64/mt6781_cpufreq.c"
 
@@ -68,7 +69,7 @@ avm.write_text(atxt.replace(old_holes, new_holes, 1), encoding="utf-8")
 bsd_files = xnu / "bsd/conf/files"
 bftxt = bsd_files.read_text(encoding="utf-8")
 old_usb_entry = "bsd/dev/usb_link.c\t\t\tstandard"
-new_usb_entries = old_usb_entry + "\nbsd/dev/g510_msdc.c\t\t\tstandard\nbsd/dev/g510_bootlog.c\t\tstandard\nbsd/dev/g510_usb_panic.c\t\tstandard\nbsd/dev/g510_rootfs_prep.c\t\tstandard"
+new_usb_entries = old_usb_entry + "\nbsd/dev/g510_msdc.c\t\t\tstandard\nbsd/dev/g510_bootlog.c\t\tstandard\nbsd/dev/g510_usb_panic.c\t\tstandard\nbsd/dev/g510_rootfs_prep.c\t\tstandard\nbsd/dev/g510_gpu.c\t\t\tstandard"
 assert old_usb_entry in bftxt, "bsd/conf/files missing usb_link.c entry"
 bsd_files.write_text(bftxt.replace(old_usb_entry, new_usb_entries, 1), encoding="utf-8")
 
@@ -967,15 +968,15 @@ new_ul_bat = """\t} else if (IS("bat")) {
 assert old_ul_bat in utxt, "usb_link.c bat handler not matched"
 utxt = utxt.replace(old_ul_bat, new_ul_bat, 1)
 
-for cmd_name, call_line in [
-    ("torch", "mtk_torch_link(rest, torch_reply, sizeof(torch_reply));"),
-    ("cam", "mtk_cam_link(rest, cam_reply, sizeof(cam_reply));"),
-    ("gpu", "mapple_gpu_link(rest, gpu_reply, sizeof(gpu_reply));"),
+for cmd_name, call_line, g510_line in [
+    ("torch", "mtk_torch_link(rest, torch_reply, sizeof(torch_reply));", 'snprintf(torch_reply, sizeof(torch_reply), "torch: MT6781 handler disabled on G510 (MT6765G)\\n");'),
+    ("cam", "mtk_cam_link(rest, cam_reply, sizeof(cam_reply));", 'snprintf(cam_reply, sizeof(cam_reply), "cam: MT6781 handler disabled on G510 (MT6765G)\\n");'),
+    ("gpu", "mapple_gpu_link(rest, gpu_reply, sizeof(gpu_reply));", "extern void g510_gpu_link(const char *args, char *out, size_t outLen); g510_gpu_link(rest, gpu_reply, sizeof(gpu_reply));"),
 ]:
     assert call_line in utxt, f"usb_link.c {cmd_name} call not matched"
     guarded = (
         f"#if defined(MT6765_ANGELICA)\n"
-        f"\t\tsnprintf({cmd_name}_reply, sizeof({cmd_name}_reply), \"{cmd_name}: MT6781 handler disabled on G510 (MT6765G)\\n\");\n"
+        f"\t\t{g510_line}\n"
         f"#else\n"
         f"\t\t{call_line}\n"
         f"#endif"
@@ -1097,10 +1098,31 @@ new_lbblit_loop = """\tfor (j1 = j0; j1 < fLb.h && (int32_t)((fLbRow[j1] + 0x800
 \t\t\tra = conv[0];
 \t\t\trb = conv[1];
 \t\t} else {
-\t\t\tra = (const uint32_t *)pa;
-\t\t\trb = (const uint32_t *)pb;
+\t\t\t/* G510: stage each unique source row once from the write-combined IOSurface into cached memory */
+\t\t\tsize_t span = (size_t)(x1 - x0 + 1) * 4u;
+\t\t\tif (convY[0] != ya && convY[1] == ya) {
+\t\t\t\tuint32_t *t = conv[0];
+\t\t\t\tconv[0] = conv[1];
+\t\t\t\tconv[1] = t;
+\t\t\t\tconvY[1] = convY[0];
+\t\t\t\tconvY[0] = ya;
+\t\t\t}
+\t\t\tif (convY[0] != ya) {
+\t\t\t\tmemcpy(conv[0] + x0, (const uint32_t *)pa + x0, span);
+\t\t\t\tconvY[0] = ya;
+\t\t\t}
+\t\t\tif (wy != 0 && convY[1] != yb) {
+\t\t\t\tmemcpy(conv[1] + x0, (const uint32_t *)pb + x0, span);
+\t\t\t\tconvY[1] = yb;
+\t\t\t}
+\t\t\tra = conv[0];
+\t\t\trb = conv[1];
 \t\t}
-\t\tfor (int32_t x = x0; x <= x1; x++) {
+\t\tif (wy == 0) {
+\t\t\tfor (int32_t x = x0; x <= x1; x++) {
+\t\t\t\tfLbLine[x] = mapple_lb_spread(ra[x]);
+\t\t\t}
+\t\t} else for (int32_t x = x0; x <= x1; x++) {
 \t\t\tuint64_t a = mapple_lb_spread(ra[x]);
 \t\t\tfLbLine[x] = wy ? mapple_lb_mix(a, mapple_lb_spread(rb[x]), wy) : a;
 \t\t}
@@ -1220,7 +1242,41 @@ wctxt = wificpp.read_text(encoding="utf-8")
 old_emi_sz = "#define MT6631_WIFI_EMI_SIZE      0x500000"
 new_emi_sz = "#define MT6631_WIFI_EMI_SIZE      0x400000"
 assert old_emi_sz in wctxt, "MT6631WiFi.cpp MT6631_WIFI_EMI_SIZE not matched"
-wificpp.write_text(wctxt.replace(old_emi_sz, new_emi_sz, 1), encoding="utf-8")
+wctxt = wctxt.replace(old_emi_sz, new_emi_sz, 1)
+old_wcpp_end = "#endif /* MT6781 */"
+new_wcpp_end = """#if defined(MT6765_ANGELICA)
+/* G510 GE8320 MIPS firmware memory (bsd/dev/g510_gpu.c): one contiguous, page-aligned range below 4 GiB */
+static IOBufferMemoryDescriptor *gG510GpuMem;
+
+extern "C" void *
+g510_gpu_dma_alloc(uint32_t size, uint64_t *pa)
+{
+\tif (gG510GpuMem == NULL) {
+\t\tgG510GpuMem = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+\t\t    kIODirectionInOut | kIOMemoryPhysicallyContiguous, size, 0x00000000fffff000ull);
+\t\tif (gG510GpuMem == NULL) {
+\t\t\treturn NULL;
+\t\t}
+\t}
+\tif (gG510GpuMem->getLength() < size) {
+\t\treturn NULL;
+\t}
+\t*pa = gG510GpuMem->getPhysicalSegment(0, NULL, kIOMemoryMapperNone);
+\treturn gG510GpuMem->getBytesNoCopy();
+}
+
+extern "C" void
+g510_gpu_dma_flush(uint32_t offset, uint32_t len)
+{
+\tif (gG510GpuMem != NULL) {
+\t\tgG510GpuMem->performOperation(kIOMemoryIncoherentIOFlush, offset, len);
+\t}
+}
+#endif
+#endif /* MT6781 */"""
+assert wctxt.count(old_wcpp_end) == 1, "MT6631WiFi.cpp #endif /* MT6781 */ not matched once"
+wctxt = wctxt.replace(old_wcpp_end, new_wcpp_end, 1)
+wificpp.write_text(wctxt, encoding="utf-8")
 
 # 22. Retarget mt6631_wifi.c & mtk_bt.c to MT6765G (soc1_0 + MT6357) CONNSYS Wi-Fi & Bluetooth
 wific = xnu / "bsd/dev/mt6631_wifi.c"
@@ -1450,8 +1506,8 @@ wftxt_subs = [
         '\tstatic const uint8_t chipid[] = { 0x01, 0x02, 0x05, 0x00, 0x11, 0x81, 0x67, 0x00, 0x00 };\n'
         '\tstatic const uint8_t chipidEv[] = { 0x02, 0x02, 0x01, 0x00, 0x00 };\n'
         '\tif (wmt_cmd("set chip id 0x6781", chipid, sizeof(chipid), chipidEv, sizeof(chipidEv), 1000, ev, sizeof(ev), out,',
-        '\tstatic const uint8_t qstpFull[] = { 0x02, 0x04, 0x06, 0x00, 0x00, 0x04 };\n'
-        '\tstatic const uint8_t sstp[] = { 0x01, 0x04, 0x05, 0x00, 0x03, 0xdf, 0x0e, 0x68, 0x01 };\n'
+        '\tstatic const uint8_t qstpFull[] = { 0x02, 0x04, 0x06, 0x00, 0x00, 0x04, 0xdb, 0x0e, 0x68, 0x01 };\n'
+        '\tstatic const uint8_t sstp[] = { 0x01, 0x04, 0x05, 0x00, 0x03, 0xdb, 0x0e, 0x68, 0x01 };\n'
         '\tstatic const uint8_t sstpEv[] = { 0x02, 0x04, 0x02, 0x00, 0x00, 0x03 };\n'
         '\t(void)wmt_cmd("query stp", qstp, sizeof(qstp), qstpDef, sizeof(qstpDef), 1000, ev, sizeof(ev), out, len, &o);\n'
         '\tif (wmt_cmd("set stp full", sstp, sizeof(sstp), sstpEv, sizeof(sstpEv), 1000, ev, sizeof(ev), out, len, &o) < 0) {\n'
@@ -1478,7 +1534,7 @@ wftxt_subs = [
         '\t\t\tuint8_t hdr[30];\n'
         '\t\t\tif (fw_read(&pf, hdr, 30, 0) == 0) {\n'
         '\t\t\t\tuint32_t body = pf.size - 30;\n'
-        '\t\t\t\tuint32_t paddr = ((uint32_t)hdr[27] << 8) | ((uint32_t)hdr[28] << 16) | ((uint32_t)hdr[29] << 24);\n'
+        '\t\t\t\tuint32_t paddr = ((uint32_t)hdr[25] << 8) | ((uint32_t)hdr[26] << 16) | ((uint32_t)hdr[27] << 24);\n'
         '\t\t\t\tuint8_t pdaCfg[21] = {\n'
         '\t\t\t\t\t0x01, 0x01, 0x11, 0x00, 0x00,\n'
         '\t\t\t\t\t(uint8_t)paddr, (uint8_t)(paddr >> 8), (uint8_t)(paddr >> 16), (uint8_t)(paddr >> 24),\n'
@@ -1488,23 +1544,17 @@ wftxt_subs = [
         '\t\t\t\tstatic const uint8_t pdaEv[] = { 0x02, 0x01, 0x01, 0x00, 0x00 };\n'
         '\t\t\t\tif (wmt_cmd("mcu pda cfg", pdaCfg, sizeof(pdaCfg), pdaEv, sizeof(pdaEv), 1000, ev, sizeof(ev), out, len, &o) >= 0) {\n'
         '\t\t\t\t\tuint32_t pdaHdr[3] = { body + 12u, 0, 0 };\n'
-        '\t\t\t\t\t(void)stp_send(STP_TYPE_WMT, (const uint8_t *)pdaHdr, 12);\n'
-        '\t\t\t\t\tdelay(1000);\n'
+        '\t\t\t\t\t/* wmt_drv mtk_wcn_stp_send_data_raw: PDA header + body go out raw on BTIF (no STP framing, no ACKs) */\n'
+        '\t\t\t\t\t(void)btif_put((const uint8_t *)pdaHdr, 12);\n'
         '\t\t\t\t\tuint8_t pbuf[1000];\n'
         '\t\t\t\t\tfor (uint32_t off = 0; off < body; ) {\n'
         '\t\t\t\t\t\tuint32_t chunk = MIN(1000u, body - off);\n'
         '\t\t\t\t\t\tif (fw_read(&pf, pbuf, chunk, 30u + off) != 0) {\n'
         '\t\t\t\t\t\t\tbreak;\n'
         '\t\t\t\t\t\t}\n'
-        '\t\t\t\t\t\t(void)stp_send(STP_TYPE_WMT, pbuf, chunk);\n'
-        '\t\t\t\t\t\t/* Drain BTIF RX ACK bytes to prevent PIO FIFO overflow */\n'
-        '\t\t\t\t\t\tfor (int w = 0; w < 200; w++) {\n'
-        '\t\t\t\t\t\t\tif (rd(BTIF_LSR) & LSR_DR) {\n'
-        '\t\t\t\t\t\t\t\t(void)rd(BTIF_RBR);\n'
-        '\t\t\t\t\t\t\t} else if (w >= 20) {\n'
-        '\t\t\t\t\t\t\t\tbreak;\n'
-        '\t\t\t\t\t\t\t}\n'
-        '\t\t\t\t\t\t\tdelay(10);\n'
+        '\t\t\t\t\t\tif (!btif_put(pbuf, chunk)) {\n'
+        '\t\t\t\t\t\t\tsay("wmt: pda chunk @%u: BTIF did not take it\\n", off);\n'
+        '\t\t\t\t\t\t\tbreak;\n'
         '\t\t\t\t\t\t}\n'
         '\t\t\t\t\t\toff += chunk;\n'
         '\t\t\t\t\t}\n'
@@ -1516,10 +1566,25 @@ wftxt_subs = [
         '\t\tstatic const uint8_t wrst[] = { 0x01, 0x07, 0x01, 0x00, 0x04 };\n'
         '\t\tstatic const uint8_t wrstEv[] = { 0x02, 0x07, 0x01, 0x00, 0x00 };\n'
         '\t\t(void)wmt_cmd("wmt reset", wrst, sizeof(wrst), wrstEv, sizeof(wrstEv), 2000, ev, sizeof(ev), out, len, &o);\n'
+        '\t\tdelay(5000);\n'
+        '\t\t/* soc1_0 co_clock_flag=1 init script (wmt_drv .data): 0x8000010c = 0x00844d00, 0x80000334 = 0 */\n'
+        '\t\tstatic const uint8_t cck1[] = { 0x01,0x08,0x10,0x00, 0x01,0x01,0x00,0x01, 0x0c,0x01,0x00,0x80, 0x00,0x4d,0x84,0x00, 0xff,0xff,0xff,0xff };\n'
+        '\t\tstatic const uint8_t cck2[] = { 0x01,0x08,0x10,0x00, 0x01,0x01,0x00,0x01, 0x34,0x03,0x00,0x80, 0x00,0x00,0x00,0x00, 0xff,0xff,0xff,0xff };\n'
+        '\t\tstatic const uint8_t cckEv[] = { 0x02,0x08,0x04,0x00, 0x00,0x00,0x00,0x01 };\n'
+        '\t\t(void)wmt_cmd("co-clock 1", cck1, sizeof(cck1), cckEv, sizeof(cckEv), 1000, ev, sizeof(ev), out, len, &o);\n'
+        '\t\t(void)wmt_cmd("co-clock 2", cck2, sizeof(cck2), cckEv, sizeof(cckEv), 1000, ev, sizeof(ev), out, len, &o);\n'
         '\t}\n'
         '\tstatic const uint8_t chipid[] = { 0x01, 0x02, 0x05, 0x00, 0x11, 0x65, 0x67, 0x00, 0x00 };\n'
         '\tstatic const uint8_t chipidEv[] = { 0x02, 0x02, 0x01, 0x00, 0x00 };\n'
         '\tif (wmt_cmd("set chip id 0x6765", chipid, sizeof(chipid), chipidEv, sizeof(chipidEv), 1000, ev, sizeof(ev), out,',
+    ),
+    (
+        '\twr(WF_PAUSE_TX_Q, 0);\n\trmw(WF_APSRC_SLPPROT, 1u << 4, 1u << 4);',
+        '\twr(WF_PAUSE_TX_Q, 0);\n'
+        '\twr(0x180041f4, 0x3c);                           /* soc1_0 asicPdmaConfig */\n'
+        '\twr(0x18004260, 0x20002);\n'
+        '\twr(0x18004264, 0x20002);\n'
+        '\trmw(WF_APSRC_SLPPROT, 1u << 4, 1u << 4);',
     ),
     (
         '#define WIFI_RAM_CODE           "WIFI_RAM_CODE_soc2_2_2_1.bin"',
