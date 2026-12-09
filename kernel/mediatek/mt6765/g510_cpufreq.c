@@ -91,7 +91,7 @@ static const uint64_t kCkDiv[NDOM]   = { 0x102007a4ULL, 0x102007a0ULL, 0x102007c
 static LCK_GRP_DECLARE(mt6781_cpufreq_grp, "mt6781_cpufreq");
 static LCK_MTX_DECLARE(mt6781_cpufreq_lock, &mt6781_cpufreq_grp);
 
-static int gMode = 1;
+static int gMode = 2;
 static bool gReady;
 static bool gGov;
 static bool gFast = true;
@@ -303,8 +303,7 @@ pll_set(int d, const struct mapple_opp *o)
 
 	if (cur_sel != sel) {
 		uint32_t ck = rd(ckpa);
-		ck = (ck & ~((0x1fu << 17) | (3u << 9))) | (8u << 17) | (2u << 9);
-		wr(ckpa, ck);
+		wr(ckpa, ck & ~(3u << 9));
 		__builtin_arm_dsb(0xf);
 		delay(2);
 
@@ -312,8 +311,7 @@ pll_set(int d, const struct mapple_opp *o)
 		__builtin_arm_dsb(0xf);
 		delay(20);
 
-		ck = (rd(ckpa) & ~(3u << 9)) | (1u << 9);
-		wr(ckpa, ck);
+		wr(ckpa, (ck & ~(3u << 9)) | (1u << 9));
 		__builtin_arm_dsb(0xf);
 		delay(2);
 	} else {
