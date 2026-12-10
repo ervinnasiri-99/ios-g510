@@ -1189,7 +1189,32 @@ new_lbblit_loop = """\tfor (j1 = j0; j1 < fLb.h && (int32_t)((fLbRow[j1] + 0x800
 \t\t}
 \t}"""
 assert old_lbblit_loop in mfbtxt, "MappleFramebuffer.cpp lbBlit loop not matched"
-mfb.write_text(mfbtxt.replace(old_lbblit_loop, new_lbblit_loop, 1), encoding="utf-8")
+mfbtxt = mfbtxt.replace(old_lbblit_loop, new_lbblit_loop, 1)
+
+old_bl_send = """\t\tuint32_t pl = blPanel(bl);
+\t\tuint8_t cmd[3] = { 0x51, (uint8_t)(pl >> 8), (uint8_t)pl };
+\t\tif (bl == fBlLevel && fBlSent != 0 && !fBlResend) {
+\t\t\tblLog(bl, dark ? "display off" : fBlFrom, ": already there");
+\t\t\tfBlWant = 0xffffffffu;
+\t\t} else if (dsiSendDcs(cmd, 3, false, false)) {"""
+new_bl_send = """\t\tuint32_t pl = blPanel(bl);
+\t\tuint8_t cmd[2] = { 0x51, (uint8_t)(pl >> 3) };
+\t\tif (bl == fBlLevel && fBlSent != 0 && !fBlResend) {
+\t\t\tblLog(bl, dark ? "display off" : fBlFrom, ": already there");
+\t\t\tfBlWant = 0xffffffffu;
+\t\t} else if (dsiSendDcs(cmd, 2, false, false)) {
+\t\t\t/* G510: also drive MT6370 PMU BLED (I2C5 @ 0x34, 11-bit 0xA4 LSB + 0xA5 MSB) */
+\t\t\tuint8_t bl_i2c[3] = { 0xa4, (uint8_t)(pl & 0x7u), (uint8_t)((pl >> 3) & 0xffu) };
+\t\t\t(void)mapple_i2c_xfer_bus(5u, 0x34u, bl_i2c, 3u, NULL, 0u);"""
+assert old_bl_send in mfbtxt, "MappleFramebuffer.cpp lightTick bl send not matched"
+mfbtxt = mfbtxt.replace(old_bl_send, new_bl_send, 1)
+old_mfb_hdr = "#include <IOKit/IOLib.h>"
+new_mfb_hdr = (
+    "#include <IOKit/IOLib.h>\n"
+    'extern "C" int mapple_i2c_xfer_bus(uint32_t bus, uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen);'
+)
+assert old_mfb_hdr in mfbtxt, "MappleFramebuffer.cpp IOLib.h header not matched"
+mfb.write_text(mfbtxt.replace(old_mfb_hdr, new_mfb_hdr, 1), encoding="utf-8")
 
 mhid = xnu / "iokit/Kernel/arm/hid/MappleHID.cpp"
 mhidtxt = mhid.read_text(encoding="utf-8")
@@ -1637,6 +1662,14 @@ wftxt_subs = [
         '\twr(0x18004260, 0x20002);\n'
         '\twr(0x18004264, 0x20002);\n'
         '\trmw(WF_APSRC_SLPPROT, 1u << 4, 1u << 4);',
+    ),
+    (
+        '\tfor (int k = 0; k < 4; k++) {',
+        '\tfor (int k = 0; k < 64; k++) {',
+    ),
+    (
+        '\tint c = wmt_cmd("rf calibration", cal, sizeof(cal), calEv, sizeof(calEv), 5000, ev, sizeof(ev), out, len, &o);',
+        '\tint c = wmt_cmd("rf calibration", cal, sizeof(cal), calEv, sizeof(calEv), 15000, ev, sizeof(ev), out, len, &o);',
     ),
     (
         '#define WIFI_RAM_CODE           "WIFI_RAM_CODE_soc2_2_2_1.bin"',

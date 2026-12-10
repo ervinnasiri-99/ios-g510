@@ -21,10 +21,49 @@ extern void delay(int usec);
 
 #define MT6370_I2C_BUS      5u
 #define MT6370_I2C_ADDR     0x34u
-#define MT6370_REG_CHG_STAT 0xd0u
+#define MT6370_REG_CHGCTRL1 0x11u /* bit 0 = HZ_EN */
+#define MT6370_REG_CHGCTRL2 0x12u /* bit 0 = CHG_EN */
+#define MT6370_REG_CHGCTRL13 0x1du /* bit 7 = WDT_EN (40s watchdog) */
+#define MT6370_REG_CHGSTAT1 0xd0u /* bit 7 = PWR_RDY (VBUS present) */
+#define MT6370_REG_CHGSTAT  0xe0u /* bits [7:6] = CHG_STAT (0=ready, 1=charging, 2=done, 3=fault) */
 
 #define MT6357_CHR_CON0     0x0a88u
 #define MT6357_RGS_CHRDET   (1u << 5)
+
+static bool g_mt6370_wdt_disabled = false;
+
+static void
+mt6370_ensure_charging(void)
+{
+	if (g_mt6370_wdt_disabled) {
+		return;
+	}
+	uint8_t reg, val, wr[2];
+	/* Disable 40s charger WDT (0x1d bit 7) so charging does not cut off in XNU */
+	reg = MT6370_REG_CHGCTRL13;
+	if (mapple_i2c_xfer_bus(MT6370_I2C_BUS, MT6370_I2C_ADDR, &reg, 1, &val, 1) == 0) {
+		if (val & 0x80u) {
+			wr[0] = MT6370_REG_CHGCTRL13;
+			wr[1] = (uint8_t)(val & ~0x80u);
+			(void)mapple_i2c_xfer_bus(MT6370_I2C_BUS, MT6370_I2C_ADDR, wr, 2, NULL, 0);
+		}
+		/* Clear HZ_EN (0x11 bit 0) if set */
+		reg = MT6370_REG_CHGCTRL1;
+		if (mapple_i2c_xfer_bus(MT6370_I2C_BUS, MT6370_I2C_ADDR, &reg, 1, &val, 1) == 0 && (val & 0x01u)) {
+			wr[0] = MT6370_REG_CHGCTRL1;
+			wr[1] = (uint8_t)(val & ~0x01u);
+			(void)mapple_i2c_xfer_bus(MT6370_I2C_BUS, MT6370_I2C_ADDR, wr, 2, NULL, 0);
+		}
+		/* Enable CHG_EN (0x12 bit 0) */
+		reg = MT6370_REG_CHGCTRL2;
+		if (mapple_i2c_xfer_bus(MT6370_I2C_BUS, MT6370_I2C_ADDR, &reg, 1, &val, 1) == 0 && !(val & 0x01u)) {
+			wr[0] = MT6370_REG_CHGCTRL2;
+			wr[1] = (uint8_t)(val | 0x01u);
+			(void)mapple_i2c_xfer_bus(MT6370_I2C_BUS, MT6370_I2C_ADDR, wr, 2, NULL, 0);
+		}
+		g_mt6370_wdt_disabled = true;
+	}
+}
 
 bool g510_cw2015_read(int32_t *percent_hundredths, int32_t *mv, int32_t *ma, bool *external,
     bool *current, int *status, int32_t *temp_decic, bool *temp);
@@ -77,19 +116,36 @@ static bool
 g510_charger_state(bool *external_out, int *status_out, uint8_t *mt6370_stat_out)
 {
 	/*
-	 * MT6357 RGS_CHRDET (0x0a88 bit 5) is the authoritative VBUS/charger-present bit.
-	 * MT6370 reg 0xd0 reads 0xa0 (bits [7:6]=2) even when unplugged at 26%, so keep it
-	 * diagnostic-only and never let it override external power or force status=4 (full).
+	 * G510 uses MT6370 sub-PMIC (I2C5 @ 0x34) as the main USB/AC battery charger:
+	 * - Disable 40s WDT (0x1d bit 7) + ensure CHG_EN (0x12 bit 0) so charging stays active in XNU.
+	 * - 0xd0 (CHGSTAT1) bit 7 = PWR_RDY (VBUS present).
+	 * - 0xe0 (CHGSTAT) bits [7:6] = CHG_STAT (0=ready, 1=charging, 2=done/full, 3=fault).
 	 */
+	mt6370_ensure_charging();
+
 	bool ext = false;
 	uint32_t chr_con0 = 0;
-	if (mtk_pwrap_read(MT6357_CHR_CON0, &chr_con0) == 0) {
-		ext = (chr_con0 & MT6357_RGS_CHRDET) != 0;
+	if (mtk_pwrap_read(MT6357_CHR_CON0, &chr_con0) == 0 && (chr_con0 & MT6357_RGS_CHRDET) != 0) {
+		ext = true;
 	}
-	int st = ext ? 1 : 2; /* 1 = charging, 2 = discharging, 4 = full (set in g510_cw2015_read when >= 99%) */
-	uint8_t reg = MT6370_REG_CHG_STAT;
-	uint8_t cstat = 0;
-	(void)mapple_i2c_xfer_bus(MT6370_I2C_BUS, MT6370_I2C_ADDR, &reg, 1, &cstat, 1);
+	uint8_t reg = MT6370_REG_CHGSTAT1;
+	uint8_t stat1 = 0;
+	if (mapple_i2c_xfer_bus(MT6370_I2C_BUS, MT6370_I2C_ADDR, &reg, 1, &stat1, 1) == 0) {
+		if ((stat1 & 0x80u) != 0) {
+			ext = true;
+		}
+	}
+	int st = ext ? 1 : 2; /* 1 = charging, 2 = discharging, 4 = full */
+	uint8_t chgstat = 0;
+	reg = MT6370_REG_CHGSTAT;
+	if (ext && mapple_i2c_xfer_bus(MT6370_I2C_BUS, MT6370_I2C_ADDR, &reg, 1, &chgstat, 1) == 0) {
+		uint8_t bits = (uint8_t)((chgstat >> 6) & 0x03u);
+		if (bits == 1u) {
+			st = 1;
+		} else if (bits == 2u) {
+			st = 4;
+		}
+	}
 	if (external_out) {
 		*external_out = ext;
 	}
@@ -97,7 +153,7 @@ g510_charger_state(bool *external_out, int *status_out, uint8_t *mt6370_stat_out
 		*status_out = st;
 	}
 	if (mt6370_stat_out) {
-		*mt6370_stat_out = cstat;
+		*mt6370_stat_out = chgstat ? chgstat : stat1;
 	}
 	return true;
 }

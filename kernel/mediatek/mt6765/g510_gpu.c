@@ -764,8 +764,11 @@ gpu_do_boot(char *out, size_t len, size_t *o)
 
 	rgx_wr64(0x0bb8u, 0ULL);                                /* RGX_CR_SLC_CTRL_BYPASS */
 	wr32(RGX_BASE + 0x0bf8u, 1u);                           /* RGX_CR_BIF_CTRL */
-	rgx_wr64(0x0b50u, 0x0000070000000000ULL);               /* RGX_CR_SLC_CTRL_MISC */
 	rgx_wr64(RGX_CR_AXI_ACE_LITE_CFG, 0x000000008882af00ULL);
+
+	/* Force all Rogue clock domains ON (01b per domain) so RGX_CR_TIMER ticks & MIPS executes */
+	rgx_wr64(RGX_CR_CLK_CTRL, 0x0015550015155555ULL);
+	(void)rgx_rd64(RGX_CR_CLK_CTRL);
 
 	rgx_wr64(RGX_CR_MIPS_WRAPPER_CFG, 0x1cf80ULL);          /* regbank at MIPS 0xcf800000, microMIPS boot */
 	rgx_wr64(RGX_CR_MIPS_REMAP1_CFG1, 0x1fc00001ULL);
@@ -778,7 +781,7 @@ gpu_do_boot(char *out, size_t len, size_t *o)
 	rgx_wr64(RGX_CR_MIPS_REMAP3_CFG2, ec | 0xcULL);
 	rgx_wr64(0x1200u, pt_pa & 0xfffffff000ULL);             /* RGX_CR_BIF_CAT_BASE0 */
 	rgx_wr64(0x30f0u, pt_pa & 0xfffffff000ULL);             /* RGX_CR_MIPS_GARTEN_CAT_BASE */
-	rgx_wr64(RGX_CR_GARTEN_WRAPPER_CFG, 0ULL);
+	rgx_wr64(RGX_CR_GARTEN_WRAPPER_CFG, 0x0000070000000000ULL); /* RGXStart 0x5f0fa8: 0x0b50 */
 	wr32(RGX_BASE + RGX_CR_MIPS_WRAPPER_NMI, 0u);
 	__builtin_arm_dsb(0xf);
 	delay(32);
