@@ -1279,7 +1279,7 @@ new_pw_regs_end = (
     "\t{ 0x19fa, 0x007f, 0x70 },       /* MT6357 LDO_VSRAM_PROC_VOSEL: <= 1.21875 V (vsel 112) */\n"
     "\t{ 0x1a58, 0x0003, 0x03 },       /* MT6357 LDO_VCN18_CON0 */\n"
     "\t{ 0x1a5a, 0x0003, 0x03 },       /* MT6357 LDO_VCN18_OP_EN */\n"
-    "\t{ 0x1a60, 0x0002, 0x01 },       /* MT6357 LDO_VCN18_OP_CFG */\n"
+    "\t{ 0x1a60, 0x0002, 0x02 },       /* MT6357 LDO_VCN18_OP_CFG */\n"
     "\t{ 0x1b1c, 0x0003, 0x03 },       /* MT6357 LDO_VCN33_CON0_0 (BT) */\n"
     "\t{ 0x1b2a, 0x0003, 0x03 },       /* MT6357 LDO_VCN33_CON0_1 (WIFI) */\n"
     "\t{ 0x1b1e, 0x0003, 0x03 },       /* MT6357 LDO_VCN33_OP_EN */\n"
@@ -1351,6 +1351,8 @@ wftxt_subs = [
     ("#define GPIO_MODE24             0x10005480", "#define GPIO_MODE24             0x100053f0"),
     ("#define IOCFG_LT_DRV            0x10002c00", "#define IOCFG_LT_DRV            0x10002c00\n#define IOCFG_LT_DRV1           0x10002c10"),
     ("#define CONN_VERSION_VALUE      0x100b0000", "#define CONN_VERSION_VALUE      0x10020300"),
+    ("#define GPIO_MODE23             0x10005470", "#define GPIO_MODE23             0x100053e0 /* MT6765 GPIO_MODE14: GPIO113..119 CONN_TOP/BT/WF */"),
+    ("#define GPIO_MODE24             0x10005480", "#define GPIO_MODE24             0x100053f0 /* MT6765 GPIO_MODE15: GPIO120..121 CONN_WB_PTA/HRST_B */"),
     ("#define PMIC_VCN18_CON0         0x1c58", "#define PMIC_VCN18_CON0         0x1a58"),
     ("#define PMIC_VCN18_OP_EN        0x1c5a", "#define PMIC_VCN18_OP_EN        0x1a5a"),
     ("#define PMIC_VCN18_OP_CFG       0x1c60", "#define PMIC_VCN18_OP_CFG       0x1a60"),

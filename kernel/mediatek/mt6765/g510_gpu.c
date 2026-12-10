@@ -134,15 +134,20 @@ static inline uint64_t
 rgx_rd64(uint32_t off)
 {
 	uint32_t hi = rd32(RGX_BASE + off + 4u);
+	__builtin_arm_dsb(0xf);
 	uint32_t lo = rd32(RGX_BASE + off);
+	__builtin_arm_dsb(0xf);
 	return ((uint64_t)hi << 32) | (uint64_t)lo;
 }
 
 static inline void
 rgx_wr64(uint32_t off, uint64_t v)
 {
+	__builtin_arm_dsb(0xf);
 	wr32(RGX_BASE + off, (uint32_t)(v & 0xffffffffu));
+	__builtin_arm_dsb(0xf);
 	wr32(RGX_BASE + off + 4u, (uint32_t)(v >> 32));
+	__builtin_arm_dsb(0xf);
 }
 
 static bool
@@ -789,6 +794,8 @@ gpu_do_boot(char *out, size_t len, size_t *o)
 	uint64_t t0 = rgx_rd64(RGX_CR_TIMER);
 	rgx_wr64(RGX_CR_SOFT_RESET, 0ULL);
 	(void)rgx_rd64(RGX_CR_SOFT_RESET);
+	rgx_wr64(RGX_CR_CLK_CTRL, 0x0015550015155555ULL);
+	(void)rgx_rd64(RGX_CR_CLK_CTRL);
 	__builtin_arm_dsb(0xf);
 	delay(32);
 	wr32(RGX_BASE + RGX_CR_MIPS_IRQ_ENABLE, 1u);
