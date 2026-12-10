@@ -286,11 +286,12 @@ old_ser_ext = "extern void mapple_log_append(const char *c, int size);  /* bsd/d
 new_ser_ext = (
     "extern void mapple_log_append(const char *c, int size);  /* bsd/dev/mtk_ufs.c */\n"
     "#if defined(ARM64_BOARD_CONFIG_MT6781)\n"
+    "extern int mapple_console_muted;\n"
     "extern void early_ramoops_write(const char *s, int len);\n"
     "#endif"
 )
 old_ser_call = "#if defined(ARM64_BOARD_CONFIG_MT6781)\n\tmapple_log_append(c, size);"
-new_ser_call = "#if defined(ARM64_BOARD_CONFIG_MT6781)\n\tmapple_log_append(c, size);\n\tearly_ramoops_write(c, size);"
+new_ser_call = "#if defined(ARM64_BOARD_CONFIG_MT6781)\n\tmapple_log_append(c, size);\n\tif (!mapple_console_muted) {\n\t\tearly_ramoops_write(c, size);\n\t}"
 assert old_ser_ext in sertxt and old_ser_call in sertxt, "serial_console.c _cnputs hook not matched"
 sertxt = sertxt.replace(old_ser_ext, new_ser_ext, 1).replace(old_ser_call, new_ser_call, 1)
 ser.write_text(sertxt, encoding="utf-8")
@@ -1072,33 +1073,41 @@ new_lbblit_loop = """\tfor (j1 = j0; j1 < fLb.h && (int32_t)((fLbRow[j1] + 0x800
 \tuint32_t *conv[2] = { fLbConv[0], fLbConv[1] };
 \tint32_t convY[2] = { -1, -1 };
 \tif (!convert && i1 <= 1200) {
-\t\t/* G510 60fps fast path: precomputed horizontal index + cached row staging + 64-bit WC stores */
+\t\t/* G510 60fps fast path: direct cacheable-IOSurface gather + prefetch + 128-bit unrolled WC burst stores */
 \t\tuint16_t colIdx[1200];
 \t\tfor (int32_t i = i0; i < i1; i++) {
 \t\t\tint32_t xa = (int32_t)((fLbCol[i] + 0x8000) >> 16) - dx;
 \t\t\txa = xa < 0 ? 0 : xa > w - 1 ? w - 1 : xa;
 \t\t\tcolIdx[i] = (uint16_t)xa;
 \t\t}
-\t\tsize_t span = (size_t)(x1 - x0 + 1) * 4u;
 \t\tfor (int32_t j = j0; j < j1; j++) {
 \t\t\tint32_t ya = (int32_t)((fLbRow[j] + 0x8000) >> 16) - dy;
 \t\t\tya = ya < 0 ? 0 : ya > h - 1 ? h - 1 : ya;
-\t\t\tif (convY[0] != ya) {
-\t\t\t\tuintptr_t pa = base + (size_t)(sy + ya) * s->bytesPerRow;
-\t\t\t\tmemcpy(conv[0] + x0, (const uint32_t *)pa + x0, span);
-\t\t\t\tconvY[0] = ya;
+\t\t\tconst uint32_t *ra = (const uint32_t *)(base + (size_t)(sy + ya) * s->bytesPerRow);
+\t\t\tif (j + 1 < j1) {
+\t\t\t\tint32_t yn = (int32_t)((fLbRow[j + 1] + 0x8000) >> 16) - dy;
+\t\t\t\tyn = yn < 0 ? 0 : yn > h - 1 ? h - 1 : yn;
+\t\t\t\tif (yn != ya) {
+\t\t\t\t\tconst char *pn = (const char *)(base + (size_t)(sy + yn) * s->bytesPerRow) + (size_t)x0 * 4u;
+\t\t\t\t\t__builtin_prefetch(pn, 0, 0);
+\t\t\t\t\t__builtin_prefetch(pn + 256, 0, 0);
+\t\t\t\t}
 \t\t\t}
-\t\t\tconst uint32_t *ra = conv[0];
 \t\t\tuint32_t *to = (uint32_t *)(dst + (uint64_t)(fLb.y + j) * fRowBytes) + fLb.x;
 \t\t\tint32_t i = i0;
 \t\t\tif (i < i1 && (((uintptr_t)&to[i]) & 7u)) {
 \t\t\t\tto[i] = ra[colIdx[i]];
 \t\t\t\ti++;
 \t\t\t}
+\t\t\tfor (; i + 3 < i1; i += 4) {
+\t\t\t\tuint64_t q0 = (uint64_t)ra[colIdx[i]] | ((uint64_t)ra[colIdx[i + 1]] << 32);
+\t\t\t\tuint64_t q1 = (uint64_t)ra[colIdx[i + 2]] | ((uint64_t)ra[colIdx[i + 3]] << 32);
+\t\t\t\tuint64_t *dst64 = (uint64_t *)&to[i];
+\t\t\t\tdst64[0] = q0;
+\t\t\t\tdst64[1] = q1;
+\t\t\t}
 \t\t\tfor (; i + 1 < i1; i += 2) {
-\t\t\t\tuint32_t p0 = ra[colIdx[i]];
-\t\t\t\tuint32_t p1 = ra[colIdx[i + 1]];
-\t\t\t\t*(uint64_t *)&to[i] = (uint64_t)p0 | ((uint64_t)p1 << 32);
+\t\t\t\t*(uint64_t *)&to[i] = (uint64_t)ra[colIdx[i]] | ((uint64_t)ra[colIdx[i + 1]] << 32);
 \t\t\t}
 \t\t\tif (i < i1) {
 \t\t\t\tto[i] = ra[colIdx[i]];
@@ -1214,7 +1223,17 @@ new_mfb_hdr = (
     'extern "C" int mapple_i2c_xfer_bus(uint32_t bus, uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen);'
 )
 assert old_mfb_hdr in mfbtxt, "MappleFramebuffer.cpp IOLib.h header not matched"
-mfb.write_text(mfbtxt.replace(old_mfb_hdr, new_mfb_hdr, 1), encoding="utf-8")
+mfbtxt = mfbtxt.replace(old_mfb_hdr, new_mfb_hdr, 1)
+for old_dp, new_dp in [
+    ("#define SMI_LARB1_PA            0x14004000ull", "#define SMI_LARB1_PA            0x14003000ull"),
+    ("#define DISP_DSI0_PA            0x14013000ull", "#define DISP_DSI0_PA            0x14014000ull"),
+    ("#define DISP_CCORR0_PA          0x1400b000ull", "#define DISP_CCORR0_PA          0x14010000ull"),
+    ("#define DISP_RDMA0_PA           0x14007000ull", "#define DISP_RDMA0_PA           0x1400d000ull"),
+    ("#define DISP_RSZ0_PA            0x14008000ull", "#define DISP_RSZ0_PA            0x14015000ull"),
+]:
+    assert old_dp in mfbtxt, f"MappleFramebuffer.cpp MT6765 display PA not matched: {old_dp}"
+    mfbtxt = mfbtxt.replace(old_dp, new_dp, 1)
+mfb.write_text(mfbtxt, encoding="utf-8")
 
 mhid = xnu / "iokit/Kernel/arm/hid/MappleHID.cpp"
 mhidtxt = mhid.read_text(encoding="utf-8")
@@ -1296,13 +1315,94 @@ assert old_pw_regs_end in pwtxt, "MTKPwrap.cpp gMappleRegulatorRegs end not matc
 assert old_pw_skip in pwtxt, "MTKPwrap.cpp DVFS log skip not matched"
 pwrap.write_text(pwtxt.replace(old_pw_regs_end, new_pw_regs_end, 1).replace(old_pw_skip, new_pw_skip, 1), encoding="utf-8")
 
-# 21. Retarget MT6631WiFi.cpp EMI allocation size to 4 MiB (0xbe000000..0xbe3fffff)
+# 21. Retarget MT6631WiFi.cpp EMI allocation size to 4 MiB (0xbe000000..0xbe3fffff) and add mp_wifi_dma=PA (0xbf000000 wifi-reserve-memory)
 wificpp = xnu / "iokit/Kernel/arm/MT6631WiFi.cpp"
 wctxt = wificpp.read_text(encoding="utf-8")
 old_emi_sz = "#define MT6631_WIFI_EMI_SIZE      0x500000"
 new_emi_sz = "#define MT6631_WIFI_EMI_SIZE      0x400000"
 assert old_emi_sz in wctxt, "MT6631WiFi.cpp MT6631_WIFI_EMI_SIZE not matched"
 wctxt = wctxt.replace(old_emi_sz, new_emi_sz, 1)
+old_dma_blk = """static IOBufferMemoryDescriptor *gMappleWiFiDMA;
+
+extern "C" void *
+mt6631_wifi_dma_alloc(uint32_t size, uint64_t *pa)
+{
+\tif (gMappleWiFiDMA == NULL) {
+\t\tgMappleWiFiDMA = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+\t\t    kIODirectionInOut | kIOMemoryPhysicallyContiguous, size, 0x00000000fffff000ull);
+\t\tif (gMappleWiFiDMA == NULL) {
+\t\t\treturn NULL;
+\t\t}
+\t}
+\tif (gMappleWiFiDMA->getLength() < size) {
+\t\treturn NULL;
+\t}
+\t*pa = gMappleWiFiDMA->getPhysicalSegment(0, NULL, kIOMemoryMapperNone);
+\treturn gMappleWiFiDMA->getBytesNoCopy();
+}"""
+new_dma_blk = """static IOMemoryDescriptor *gMappleWiFiDMA;
+static IOMemoryMap *gMappleWiFiDMAMap;
+
+extern "C" void *
+mt6631_wifi_dma_alloc(uint32_t size, uint64_t *pa)
+{
+\tuint64_t fixed = 0;
+\tif (gMappleWiFiDMA == NULL && PE_parse_boot_argn("mp_wifi_dma", &fixed, sizeof(fixed)) && fixed != 0) {
+\t\tif ((fixed & 0xfff) || !mapple_pa_in_hole(fixed) || !mapple_pa_in_hole(fixed + size - 1)) {
+\t\t\tIOLog("WIFI: mp_wifi_dma 0x%llx refused: not 4 KiB aligned inside one memory hole\\n", fixed);
+\t\t\treturn NULL;
+\t\t}
+\t\tgMappleWiFiDMA = IOMemoryDescriptor::withPhysicalAddress(fixed, size, kIODirectionInOut);
+\t\tgMappleWiFiDMAMap = gMappleWiFiDMA ? gMappleWiFiDMA->map(kIOMapCopybackCache) : NULL;
+\t\tif (gMappleWiFiDMAMap == NULL) {
+\t\t\tOSSafeReleaseNULL(gMappleWiFiDMA);
+\t\t\treturn NULL;
+\t\t}
+\t\tvolatile uint64_t *w = (volatile uint64_t *)gMappleWiFiDMAMap->getVirtualAddress();
+\t\tfor (uint32_t i = 0; i < size / 8; i++) {
+\t\t\tw[i] = 0;
+\t\t}
+\t\tflush_dcache((vm_offset_t)w, size, FALSE);
+\t}
+\tif (gMappleWiFiDMAMap != NULL) {
+\t\tif (gMappleWiFiDMA->getLength() < size) {
+\t\t\treturn NULL;
+\t\t}
+\t\t*pa = gMappleWiFiDMA->getPhysicalSegment(0, NULL, kIOMemoryMapperNone);
+\t\treturn (void *)gMappleWiFiDMAMap->getVirtualAddress();
+\t}
+\tif (gMappleWiFiDMA == NULL) {
+\t\tgMappleWiFiDMA = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+\t\t    kIODirectionInOut | kIOMemoryPhysicallyContiguous, size, 0x00000000fffff000ull);
+\t\tif (gMappleWiFiDMA == NULL) {
+\t\t\treturn NULL;
+\t\t}
+\t}
+\tif (gMappleWiFiDMA->getLength() < size) {
+\t\treturn NULL;
+\t}
+\t*pa = gMappleWiFiDMA->getPhysicalSegment(0, NULL, kIOMemoryMapperNone);
+\treturn ((IOBufferMemoryDescriptor *)gMappleWiFiDMA)->getBytesNoCopy();
+}"""
+old_dma_flush = """extern "C" void
+mt6631_wifi_dma_flush(uint32_t offset, uint32_t len)
+{
+\tif (gMappleWiFiDMA != NULL) {
+\t\tgMappleWiFiDMA->performOperation(kIOMemoryIncoherentIOFlush, offset, len);
+\t}
+}"""
+new_dma_flush = """extern "C" void
+mt6631_wifi_dma_flush(uint32_t offset, uint32_t len)
+{
+\tif (gMappleWiFiDMAMap != NULL) {
+\t\tflush_dcache((vm_offset_t)gMappleWiFiDMAMap->getVirtualAddress() + offset, len, FALSE);
+\t} else if (gMappleWiFiDMA != NULL) {
+\t\tgMappleWiFiDMA->performOperation(kIOMemoryIncoherentIOFlush, offset, len);
+\t}
+}"""
+assert old_dma_blk in wctxt, "MT6631WiFi.cpp dma_alloc block not matched"
+assert old_dma_flush in wctxt, "MT6631WiFi.cpp dma_flush block not matched"
+wctxt = wctxt.replace(old_dma_blk, new_dma_blk, 1).replace(old_dma_flush, new_dma_flush, 1)
 old_wcpp_end = "#endif /* MT6781 */"
 new_wcpp_end = """#if defined(MT6765_ANGELICA)
 /* G510 GE8320 MIPS firmware memory (bsd/dev/g510_gpu.c): one contiguous, page-aligned range below 4 GiB */
@@ -1673,12 +1773,24 @@ wftxt_subs = [
         '\tif (wmt_cmd("set chip id 0x6765", chipid, sizeof(chipid), chipidEv, sizeof(chipidEv), 1000, ev, sizeof(ev), out,',
     ),
     (
-        '\twr(WF_PAUSE_TX_Q, 0);\n\trmw(WF_APSRC_SLPPROT, 1u << 4, 1u << 4);',
+        '\twr(WF_RST_PTR, 0xffffffff);',
+        '\twr(WF_RST_PTR, 0xffffffff);\n'
+        '\t/* soc1_0 halEnableSlpProt + halHifRst + halDisableSlpProt (wlan_drv_gen4m.ko) */\n'
+        '\trmw(0x18004154, 1u, 1u);\n'
+        '\t(void)poll(0x18004154, 1u << 16, 1u << 16, 20000);\n'
+        '\twr(0x18004100, 0x20);\n'
+        '\twr(0x18004100, 0x30);\n'
+        '\trmw(0x18004154, 1u, 0);',
+    ),
+    (
+        '\twr(WF_PAUSE_TX_Q, 0);\n\trmw(WF_APSRC_SLPPROT, 1u << 4, 1u << 4);\n\twr(WF_GLO_CFG, rd(WF_GLO_CFG) | GLO_ENABLE | GLO_FWDL_BYPASS);',
         '\twr(WF_PAUSE_TX_Q, 0);\n'
         '\twr(0x180041f4, 0x3c);                           /* soc1_0 asicPdmaConfig */\n'
         '\twr(0x18004260, 0x20002);\n'
         '\twr(0x18004264, 0x20002);\n'
-        '\trmw(WF_APSRC_SLPPROT, 1u << 4, 1u << 4);',
+        '\trmw(WF_APSRC_SLPPROT, 1u << 4, 1u << 4);\n'
+        '\twr(0x180040a8, 0x13);                           /* soc1_0 asicSetDummyReg */\n'
+        '\twr(WF_GLO_CFG, (rd(WF_GLO_CFG) & 0xfbfffbffu) | 0x44001875u | GLO_FWDL_BYPASS);',
     ),
     (
         '\tfor (int k = 0; k < 4; k++) {',

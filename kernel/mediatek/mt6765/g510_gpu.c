@@ -98,7 +98,7 @@ void g510_gpu_link(const char *args, char *out, size_t outLen);
 #define RGX_CR_CLK_STATUS        0x0008u
 #define RGX_CR_CORE_ID           0x0018u
 #define RGX_CR_CORE_REVISION     0x0020u
-#define RGX_CR_TIMER             0x00d0u
+#define RGX_CR_TIMER             0x0160u
 #define RGX_CR_SOFT_RESET        0x0100u
 #define RGX_CR_EVENT_STATUS      0x0130u
 #define RGX_CR_PRODUCT_ID        0xf308u

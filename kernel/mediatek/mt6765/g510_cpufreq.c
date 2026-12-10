@@ -590,7 +590,7 @@ mt6781_cpufreq_ui_activity(void)
 	}
 	gBoostUntil = mach_absolute_time() + gBoostAbs;
 	gBoostSignals++;
-	if (!gBoosting && gSlowPoll && gCall != NULL) {
+	if (!gBoosting && gCall != NULL) {
 		gSlowPoll = false;
 		thread_call_enter(gCall);
 	}
@@ -636,7 +636,7 @@ mt6781_cpufreq_start(void)
 			gLpmIdx[d]++;
 		}
 	}
-	unsigned boostMhz = 0, boostMs = 250;
+	unsigned boostMhz = 0, boostMs = 600;
 	(void)PE_parse_boot_argn_alias("mp_cpufreq_boost", "vivacpuboost", &boostMhz, sizeof(boostMhz));
 	(void)PE_parse_boot_argn_alias("mp_cpufreq_boost_ms", "vivacpuboostms", &boostMs, sizeof(boostMs));
 	gBoost = boostMs != 0;
