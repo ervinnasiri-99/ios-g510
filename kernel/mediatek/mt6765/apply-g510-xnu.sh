@@ -1278,7 +1278,7 @@ new_pw_regs_end = (
     "\t{ 0x14aa, 0x007f, 0x60 },       /* MT6357 BUCK_VPROC_ELR0: <= 1.11875 V (OPP15 vsel 96) */\n"
     "\t{ 0x19fa, 0x007f, 0x70 },       /* MT6357 LDO_VSRAM_PROC_VOSEL: <= 1.21875 V (vsel 112) */\n"
     "\t{ 0x1a58, 0x0003, 0x03 },       /* MT6357 LDO_VCN18_CON0 */\n"
-    "\t{ 0x1a5a, 0x0003, 0x03 },       /* MT6357 LDO_VCN18_OP_EN */\n"
+    "\t{ 0x1a5a, 0x000f, 0x0f },       /* MT6357 LDO_VCN18_OP_EN (allow clearing HW0..2 bits) */\n"
     "\t{ 0x1a60, 0x0002, 0x02 },       /* MT6357 LDO_VCN18_OP_CFG */\n"
     "\t{ 0x1b1c, 0x0003, 0x03 },       /* MT6357 LDO_VCN33_CON0_0 (BT) */\n"
     "\t{ 0x1b2a, 0x0003, 0x03 },       /* MT6357 LDO_VCN33_CON0_1 (WIFI) */\n"
@@ -1513,8 +1513,21 @@ wftxt_subs = [
         '\tvw.oldDrv = rd(IOCFG_LT_DRV);\n\tvw.oldDrv1 = rd(IOCFG_LT_DRV1);',
     ),
     (
+        '\te |= mtk_pwrap_write_regulator(PMIC_VCN18_OP_EN, 0x3, 0x3);\n'
         '\te |= mtk_pwrap_write_regulator(PMIC_VCN18_OP_CFG, 0x2, 0x2);',
+        '\te |= mtk_pwrap_write_regulator(PMIC_VCN18_OP_EN, 0xf, 0x1);\n'
         '\te |= mtk_pwrap_write_regulator(PMIC_VCN18_OP_CFG, 0x2, 0x0);',
+    ),
+    (
+        '\tmtk_pwrap_write_regulator(PMIC_VCN18_OP_EN, 0x3, vw.old18Op & 0x3);',
+        '\tmtk_pwrap_write_regulator(PMIC_VCN18_OP_EN, 0xf, vw.old18Op & 0xf);',
+    ),
+    (
+        '\tif (!vw.on || rd(CONN_MCU_COM_REG0) != CONN_IDLE_MAGIC) {\n'
+        '\t\tsay("fw: CONNSYS not on with the MCU idle (wifi on first)\\n");',
+        '\tuint32_t mcu_reg0 = rd(CONN_MCU_COM_REG0);\n'
+        '\tif (!vw.on || (mcu_reg0 != CONN_IDLE_MAGIC && mcu_reg0 != 0x00001d1fu)) {\n'
+        '\t\tsay("fw: CONNSYS not on with the MCU idle (com_reg0 0x%08x; wifi on first)\\n", mcu_reg0);',
     ),
     (
         '\te |= mtk_pwrap_write_regulator(PMIC_VCN33_CON0_0, 0x3, 0x1);',
