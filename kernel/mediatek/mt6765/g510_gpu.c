@@ -324,10 +324,18 @@ read_bvnc(uint32_t *b, uint32_t *v, uint32_t *n, uint32_t *c, uint64_t *core_id_
 {
 	uint64_t cid = rgx_rd64(RGX_CR_CORE_ID);
 	uint64_t crev = rgx_rd64(RGX_CR_CORE_REVISION);
-	*b = (uint32_t)((crev >> 16) & 0xffu);
-	*v = (uint32_t)((crev >> 8) & 0xffu);
-	*n = (uint32_t)((cid >> 8) & 0xffu);
-	*c = (uint32_t)(cid & 0xffu);
+	if ((crev >> 48) != 0ULL) {
+		/* Rogue 64-bit packed 16-bit BVNC in CORE_REVISION (e.g. 0x0016005700680012 -> 22.87.104.18) */
+		*b = (uint32_t)((crev >> 48) & 0xffffu);
+		*v = (uint32_t)((crev >> 32) & 0xffffu);
+		*n = (uint32_t)((crev >> 16) & 0xffffu);
+		*c = (uint32_t)(crev & 0xffffu);
+	} else {
+		*b = (uint32_t)((crev >> 16) & 0xffu);
+		*v = (uint32_t)((crev >> 8) & 0xffu);
+		*n = (uint32_t)((cid >> 8) & 0xffu);
+		*c = (uint32_t)(cid & 0xffu);
+	}
 	if (core_id_out != NULL) {
 		*core_id_out = cid;
 	}
@@ -741,7 +749,24 @@ gpu_do_boot(char *out, size_t len, size_t *o)
 	uint64_t bc = page_pa(bootcode) & 0xfffffff000ULL;
 	uint64_t bdp = page_pa(bootdata) & 0xfffffff000ULL;
 	uint64_t ec = page_pa(exccode) & 0xfffffff000ULL;
-	rgx_wr64(RGX_CR_AXI_ACE_LITE_CFG, 0x000000108882af00ULL);
+
+	/*
+	 * Exact RGXStart staged soft-reset & bus/SLC/MIPS sequence from G510 android_a.Image
+	 * (BVNC 22.87.104.18): hold reset -> release SLC/MMU/GARTEN -> release core while holding
+	 * MIPS bit 32 -> configure SLC, AXI_ACE_LITE, BIF_CAT_BASE0, MIPS remaps -> release MIPS.
+	 */
+	rgx_wr64(RGX_CR_SOFT_RESET, 0x00e7fffffffffc3dULL);
+	(void)rgx_rd64(RGX_CR_SOFT_RESET);
+	rgx_wr64(RGX_CR_SOFT_RESET, 0x00e7fe071ffffc3dULL);
+	(void)rgx_rd64(RGX_CR_SOFT_RESET);
+	rgx_wr64(RGX_CR_SOFT_RESET, 0x0000000100000000ULL);
+	(void)rgx_rd64(RGX_CR_SOFT_RESET);
+
+	rgx_wr64(0x0bb8u, 0ULL);                                /* RGX_CR_SLC_CTRL_BYPASS */
+	wr32(RGX_BASE + 0x0bf8u, 1u);                           /* RGX_CR_BIF_CTRL */
+	rgx_wr64(0x0b50u, 0x0000070000000000ULL);               /* RGX_CR_SLC_CTRL_MISC */
+	rgx_wr64(RGX_CR_AXI_ACE_LITE_CFG, 0x000000008882af00ULL);
+
 	rgx_wr64(RGX_CR_MIPS_WRAPPER_CFG, 0x1cf80ULL);          /* regbank at MIPS 0xcf800000, microMIPS boot */
 	rgx_wr64(RGX_CR_MIPS_REMAP1_CFG1, 0x1fc00001ULL);
 	rgx_wr64(RGX_CR_MIPS_REMAP1_CFG2, bc | 0xcULL);
@@ -751,13 +776,18 @@ gpu_do_boot(char *out, size_t len, size_t *o)
 	rgx_wr64(RGX_CR_MIPS_REMAP2_CFG2, bdp | 0xcULL);
 	rgx_wr64(RGX_CR_MIPS_REMAP3_CFG1, 0x1fc02001ULL);
 	rgx_wr64(RGX_CR_MIPS_REMAP3_CFG2, ec | 0xcULL);
+	rgx_wr64(0x1200u, pt_pa & 0xfffffff000ULL);             /* RGX_CR_BIF_CAT_BASE0 */
+	rgx_wr64(0x30f0u, pt_pa & 0xfffffff000ULL);             /* RGX_CR_MIPS_GARTEN_CAT_BASE */
 	rgx_wr64(RGX_CR_GARTEN_WRAPPER_CFG, 0ULL);
 	wr32(RGX_BASE + RGX_CR_MIPS_WRAPPER_NMI, 0u);
 	__builtin_arm_dsb(0xf);
+	delay(32);
 
 	uint64_t t0 = rgx_rd64(RGX_CR_TIMER);
 	rgx_wr64(RGX_CR_SOFT_RESET, 0ULL);
+	(void)rgx_rd64(RGX_CR_SOFT_RESET);
 	__builtin_arm_dsb(0xf);
+	delay(32);
 	wr32(RGX_BASE + RGX_CR_MIPS_IRQ_ENABLE, 1u);
 	__builtin_arm_dsb(0xf);
 	g_mips_started = true;

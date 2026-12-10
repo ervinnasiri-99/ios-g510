@@ -1071,6 +1071,41 @@ new_lbblit_loop = """\tfor (j1 = j0; j1 < fLb.h && (int32_t)((fLbRow[j1] + 0x800
 \tuintptr_t base = src + s->offset + (size_t)sx * bpe;
 \tuint32_t *conv[2] = { fLbConv[0], fLbConv[1] };
 \tint32_t convY[2] = { -1, -1 };
+\tif (!convert && i1 <= 1200) {
+\t\t/* G510 60fps fast path: precomputed horizontal index + cached row staging + 64-bit WC stores */
+\t\tuint16_t colIdx[1200];
+\t\tfor (int32_t i = i0; i < i1; i++) {
+\t\t\tint32_t xa = (int32_t)((fLbCol[i] + 0x8000) >> 16) - dx;
+\t\t\txa = xa < 0 ? 0 : xa > w - 1 ? w - 1 : xa;
+\t\t\tcolIdx[i] = (uint16_t)xa;
+\t\t}
+\t\tsize_t span = (size_t)(x1 - x0 + 1) * 4u;
+\t\tfor (int32_t j = j0; j < j1; j++) {
+\t\t\tint32_t ya = (int32_t)((fLbRow[j] + 0x8000) >> 16) - dy;
+\t\t\tya = ya < 0 ? 0 : ya > h - 1 ? h - 1 : ya;
+\t\t\tif (convY[0] != ya) {
+\t\t\t\tuintptr_t pa = base + (size_t)(sy + ya) * s->bytesPerRow;
+\t\t\t\tmemcpy(conv[0] + x0, (const uint32_t *)pa + x0, span);
+\t\t\t\tconvY[0] = ya;
+\t\t\t}
+\t\t\tconst uint32_t *ra = conv[0];
+\t\t\tuint32_t *to = (uint32_t *)(dst + (uint64_t)(fLb.y + j) * fRowBytes) + fLb.x;
+\t\t\tint32_t i = i0;
+\t\t\tif (i < i1 && (((uintptr_t)&to[i]) & 7u)) {
+\t\t\t\tto[i] = ra[colIdx[i]];
+\t\t\t\ti++;
+\t\t\t}
+\t\t\tfor (; i + 1 < i1; i += 2) {
+\t\t\t\tuint32_t p0 = ra[colIdx[i]];
+\t\t\t\tuint32_t p1 = ra[colIdx[i + 1]];
+\t\t\t\t*(uint64_t *)&to[i] = (uint64_t)p0 | ((uint64_t)p1 << 32);
+\t\t\t}
+\t\t\tif (i < i1) {
+\t\t\t\tto[i] = ra[colIdx[i]];
+\t\t\t}
+\t\t}
+\t\treturn;
+\t}
 \tfor (int32_t j = j0; j < j1; j++) {
 \t\tint32_t ya = (int32_t)(fLbRow[j] >> 16) - dy;
 \t\tya = ya < 0 ? 0 : ya > h - 1 ? h - 1 : ya;
@@ -1535,30 +1570,47 @@ wftxt_subs = [
         '\t\t\tif (fw_read(&pf, hdr, 30, 0) == 0) {\n'
         '\t\t\t\tuint32_t body = pf.size - 30;\n'
         '\t\t\t\tuint32_t paddr = ((uint32_t)hdr[25] << 8) | ((uint32_t)hdr[26] << 16) | ((uint32_t)hdr[27] << 24);\n'
-        '\t\t\t\tuint8_t pdaCfg[21] = {\n'
-        '\t\t\t\t\t0x01, 0x01, 0x11, 0x00, 0x00,\n'
+        '\t\t\t\t/* mtk_wcn_soc_normal_patch_dwn (wmt_drv.ko): STP-framed 01 01 chunks with per-chunk 02 01 01 00 00 ACK */\n'
+        '\t\t\t\tuint8_t pAddrCmd[9] = {\n'
+        '\t\t\t\t\t0x01, 0x01, 0x05, 0x00, 0x04,\n'
         '\t\t\t\t\t(uint8_t)paddr, (uint8_t)(paddr >> 8), (uint8_t)(paddr >> 16), (uint8_t)(paddr >> 24),\n'
-        '\t\t\t\t\t(uint8_t)body, (uint8_t)(body >> 8), (uint8_t)(body >> 16), (uint8_t)(body >> 24),\n'
-        '\t\t\t\t\t0x00, 0x00, 0x00, 0x00, 0x2f, 0x02, 0x02, 0x00,\n'
         '\t\t\t\t};\n'
-        '\t\t\t\tstatic const uint8_t pdaEv[] = { 0x02, 0x01, 0x01, 0x00, 0x00 };\n'
-        '\t\t\t\tif (wmt_cmd("mcu pda cfg", pdaCfg, sizeof(pdaCfg), pdaEv, sizeof(pdaEv), 1000, ev, sizeof(ev), out, len, &o) >= 0) {\n'
-        '\t\t\t\t\tuint32_t pdaHdr[3] = { body + 12u, 0, 0 };\n'
-        '\t\t\t\t\t/* wmt_drv mtk_wcn_stp_send_data_raw: PDA header + body go out raw on BTIF (no STP framing, no ACKs) */\n'
-        '\t\t\t\t\t(void)btif_put((const uint8_t *)pdaHdr, 12);\n'
-        '\t\t\t\t\tuint8_t pbuf[1000];\n'
+        '\t\t\t\tstatic const uint8_t pEv[] = { 0x02, 0x01, 0x01, 0x00, 0x00 };\n'
+        '\t\t\t\tif (wmt_cmd("mcu patch addr", pAddrCmd, sizeof(pAddrCmd), pEv, sizeof(pEv), 1000, ev, sizeof(ev), out, len, &o) >= 0) {\n'
+        '\t\t\t\t\tuint8_t pcmd[5 + 256];\n'
+        '\t\t\t\t\tuint32_t frags = 0;\n'
+        '\t\t\t\t\tbool pok = true;\n'
         '\t\t\t\t\tfor (uint32_t off = 0; off < body; ) {\n'
-        '\t\t\t\t\t\tuint32_t chunk = MIN(1000u, body - off);\n'
-        '\t\t\t\t\t\tif (fw_read(&pf, pbuf, chunk, 30u + off) != 0) {\n'
+        '\t\t\t\t\t\tuint32_t chunk = MIN(256u, body - off);\n'
+        '\t\t\t\t\t\tif (fw_read(&pf, pcmd + 5, chunk, 30u + off) != 0) {\n'
+        '\t\t\t\t\t\t\tpok = false;\n'
         '\t\t\t\t\t\t\tbreak;\n'
         '\t\t\t\t\t\t}\n'
-        '\t\t\t\t\t\tif (!btif_put(pbuf, chunk)) {\n'
-        '\t\t\t\t\t\t\tsay("wmt: pda chunk @%u: BTIF did not take it\\n", off);\n'
+        '\t\t\t\t\t\tuint16_t plen = (uint16_t)(chunk + 1u);\n'
+        '\t\t\t\t\t\tpcmd[0] = 0x01;\n'
+        '\t\t\t\t\t\tpcmd[1] = 0x01;\n'
+        '\t\t\t\t\t\tpcmd[2] = (uint8_t)plen;\n'
+        '\t\t\t\t\t\tpcmd[3] = (uint8_t)(plen >> 8);\n'
+        '\t\t\t\t\t\tpcmd[4] = (off + chunk >= body) ? 3u : (off == 0 ? 1u : 2u);\n'
+        '\t\t\t\t\t\tif (!stp_send(STP_TYPE_WMT, pcmd, 5u + chunk)) {\n'
+        '\t\t\t\t\t\t\tsay("wmt: patch frag %u: BTIF tx fail\\n", frags);\n'
+        '\t\t\t\t\t\t\tpok = false;\n'
+        '\t\t\t\t\t\t\tbreak;\n'
+        '\t\t\t\t\t\t}\n'
+        '\t\t\t\t\t\tuint8_t rtype = 0;\n'
+        '\t\t\t\t\t\tint rn = stp_recv(ev, sizeof(ev), 1000, &rtype);\n'
+        '\t\t\t\t\t\tif (rn < 5 || ev[0] != 0x02 || ev[1] != 0x01 || ev[4] != 0x00) {\n'
+        '\t\t\t\t\t\t\tsay("wmt: patch frag %u: bad evt (%d, %02x %02x %02x %02x %02x)\\n", frags, rn,\n'
+        '\t\t\t\t\t\t\t    rn > 0 ? ev[0] : 0, rn > 1 ? ev[1] : 0, rn > 2 ? ev[2] : 0,\n'
+        '\t\t\t\t\t\t\t    rn > 3 ? ev[3] : 0, rn > 4 ? ev[4] : 0);\n'
+        '\t\t\t\t\t\t\tpok = false;\n'
         '\t\t\t\t\t\t\tbreak;\n'
         '\t\t\t\t\t\t}\n'
         '\t\t\t\t\t\toff += chunk;\n'
+        '\t\t\t\t\t\tfrags++;\n'
         '\t\t\t\t\t}\n'
-        '\t\t\t\t\tsay("wmt: soc1_0_patch_mcu_1_1_hdr.bin downloaded (%u bytes @ 0x%08x)\\n", body, paddr);\n'
+        '\t\t\t\t\tsay("wmt: soc1_0_patch_mcu_1_1_hdr.bin %s (%u bytes, %u frags @ 0x%08x)\\n",\n'
+        '\t\t\t\t\t    pok ? "downloaded" : "FAILED", body, frags, paddr);\n'
         '\t\t\t\t}\n'
         '\t\t\t}\n'
         '\t\t\tfw_close(&pf);\n'

@@ -12,6 +12,7 @@
 
 extern int mapple_i2c_xfer_bus(uint32_t bus, uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen);
 extern int mtk_pwrap_read(uint32_t addr, uint32_t *value);
+extern void delay(int usec);
 
 #define CW2015_I2C_BUS      0u
 #define CW2015_I2C_ADDR     0x62u
@@ -34,7 +35,15 @@ cw2015_read_regs(uint8_t *ver_out, int32_t *mv_out, int32_t *soc_hundredths_out)
 {
 	uint8_t reg = CW2015_REG_VERSION;
 	uint8_t buf[6] = { 0 };
-	if (mapple_i2c_xfer_bus(CW2015_I2C_BUS, CW2015_I2C_ADDR, &reg, 1, buf, sizeof(buf)) != 0) {
+	int rc = -1;
+	for (int attempt = 0; attempt < 3; attempt++) {
+		rc = mapple_i2c_xfer_bus(CW2015_I2C_BUS, CW2015_I2C_ADDR, &reg, 1, buf, sizeof(buf));
+		if (rc == 0) {
+			break;
+		}
+		delay(1000);
+	}
+	if (rc != 0) {
 		return false;
 	}
 	uint32_t raw_vcell = (((uint32_t)buf[2] & 0x3Fu) << 8) | (uint32_t)buf[3];
@@ -67,26 +76,20 @@ cw2015_read_regs(uint8_t *ver_out, int32_t *mv_out, int32_t *soc_hundredths_out)
 static bool
 g510_charger_state(bool *external_out, int *status_out, uint8_t *mt6370_stat_out)
 {
+	/*
+	 * MT6357 RGS_CHRDET (0x0a88 bit 5) is the authoritative VBUS/charger-present bit.
+	 * MT6370 reg 0xd0 reads 0xa0 (bits [7:6]=2) even when unplugged at 26%, so keep it
+	 * diagnostic-only and never let it override external power or force status=4 (full).
+	 */
 	bool ext = false;
 	uint32_t chr_con0 = 0;
 	if (mtk_pwrap_read(MT6357_CHR_CON0, &chr_con0) == 0) {
 		ext = (chr_con0 & MT6357_RGS_CHRDET) != 0;
 	}
-	int st = ext ? 1 : 2; /* 1 = charging, 2 = discharging, 4 = full */
+	int st = ext ? 1 : 2; /* 1 = charging, 2 = discharging, 4 = full (set in g510_cw2015_read when >= 99%) */
 	uint8_t reg = MT6370_REG_CHG_STAT;
 	uint8_t cstat = 0;
-	if (mapple_i2c_xfer_bus(MT6370_I2C_BUS, MT6370_I2C_ADDR, &reg, 1, &cstat, 1) == 0) {
-		uint8_t bits = (uint8_t)((cstat >> 6) & 0x03u);
-		if (bits == 1u) {
-			st = 1;
-			ext = true;
-		} else if (bits == 2u) {
-			st = 4;
-			ext = true;
-		} else if (!ext) {
-			st = 2;
-		}
-	}
+	(void)mapple_i2c_xfer_bus(MT6370_I2C_BUS, MT6370_I2C_ADDR, &reg, 1, &cstat, 1);
 	if (external_out) {
 		*external_out = ext;
 	}
