@@ -1351,8 +1351,6 @@ wftxt_subs = [
     ("#define GPIO_MODE24             0x10005480", "#define GPIO_MODE24             0x100053f0"),
     ("#define IOCFG_LT_DRV            0x10002c00", "#define IOCFG_LT_DRV            0x10002c00\n#define IOCFG_LT_DRV1           0x10002c10"),
     ("#define CONN_VERSION_VALUE      0x100b0000", "#define CONN_VERSION_VALUE      0x10020300"),
-    ("#define GPIO_MODE23             0x10005470", "#define GPIO_MODE23             0x100053e0 /* MT6765 GPIO_MODE14: GPIO113..119 CONN_TOP/BT/WF */"),
-    ("#define GPIO_MODE24             0x10005480", "#define GPIO_MODE24             0x100053f0 /* MT6765 GPIO_MODE15: GPIO120..121 CONN_WB_PTA/HRST_B */"),
     ("#define PMIC_VCN18_CON0         0x1c58", "#define PMIC_VCN18_CON0         0x1a58"),
     ("#define PMIC_VCN18_OP_EN        0x1c5a", "#define PMIC_VCN18_OP_EN        0x1a5a"),
     ("#define PMIC_VCN18_OP_CFG       0x1c60", "#define PMIC_VCN18_OP_CFG       0x1a60"),
@@ -1513,6 +1511,10 @@ wftxt_subs = [
     (
         '\tvw.oldDrv = rd(IOCFG_LT_DRV);',
         '\tvw.oldDrv = rd(IOCFG_LT_DRV);\n\tvw.oldDrv1 = rd(IOCFG_LT_DRV1);',
+    ),
+    (
+        '\te |= mtk_pwrap_write_regulator(PMIC_VCN18_OP_CFG, 0x2, 0x2);',
+        '\te |= mtk_pwrap_write_regulator(PMIC_VCN18_OP_CFG, 0x2, 0x0);',
     ),
     (
         '\te |= mtk_pwrap_write_regulator(PMIC_VCN33_CON0_0, 0x3, 0x1);',
@@ -1693,7 +1695,7 @@ wftxt_subs = [
 
 for old_s, new_s in wftxt_subs:
     assert old_s in wftxt, f"mt6631_wifi.c pattern not matched: {old_s!r}"
-    wftxt = wftxt.replace(old_s, new_s, 1)
+    wftxt = wftxt.replace(old_s, new_s)
 wific.write_text(wftxt, encoding="utf-8")
 
 bt = xnu / "bsd/dev/mtk_bt.c"
