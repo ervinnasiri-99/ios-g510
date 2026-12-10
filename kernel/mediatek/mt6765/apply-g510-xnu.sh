@@ -1223,17 +1223,7 @@ new_mfb_hdr = (
     'extern "C" int mapple_i2c_xfer_bus(uint32_t bus, uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen);'
 )
 assert old_mfb_hdr in mfbtxt, "MappleFramebuffer.cpp IOLib.h header not matched"
-mfbtxt = mfbtxt.replace(old_mfb_hdr, new_mfb_hdr, 1)
-for old_dp, new_dp in [
-    ("#define SMI_LARB1_PA            0x14004000ull", "#define SMI_LARB1_PA            0x14003000ull"),
-    ("#define DISP_DSI0_PA            0x14013000ull", "#define DISP_DSI0_PA            0x14014000ull"),
-    ("#define DISP_CCORR0_PA          0x1400b000ull", "#define DISP_CCORR0_PA          0x14010000ull"),
-    ("#define DISP_RDMA0_PA           0x14007000ull", "#define DISP_RDMA0_PA           0x1400d000ull"),
-    ("#define DISP_RSZ0_PA            0x14008000ull", "#define DISP_RSZ0_PA            0x14015000ull"),
-]:
-    assert old_dp in mfbtxt, f"MappleFramebuffer.cpp MT6765 display PA not matched: {old_dp}"
-    mfbtxt = mfbtxt.replace(old_dp, new_dp, 1)
-mfb.write_text(mfbtxt, encoding="utf-8")
+mfb.write_text(mfbtxt.replace(old_mfb_hdr, new_mfb_hdr, 1), encoding="utf-8")
 
 mhid = xnu / "iokit/Kernel/arm/hid/MappleHID.cpp"
 mhidtxt = mhid.read_text(encoding="utf-8")
