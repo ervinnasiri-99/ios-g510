@@ -100,7 +100,13 @@ void g510_gpu_link(const char *args, char *out, size_t outLen);
 #define RGX_CR_CORE_REVISION     0x0020u
 #define RGX_CR_TIMER             0x0160u
 #define RGX_CR_SOFT_RESET        0x0100u
+#define RGX_CR_SOFT_RESET2       0x0108u
 #define RGX_CR_EVENT_STATUS      0x0130u
+#define RGX_CR_MIPS_DEBUG_FAULT  0x0868u
+#define RGX_CR_MIPS_DEBUG_STATUS 0x0878u
+#define RGX_CR_SLC_CTRL_MISC     0x3800u
+#define RGX_CR_SLC_CTRL_BYPASS   0x3828u
+#define RGX_CR_SYS_BUS_SECURE    0xa100u
 #define RGX_CR_PRODUCT_ID        0xf308u
 
 #define G510_GPU_FW_PRIMARY      "/usr/share/firmware/gpu/rgx.fw.22.87.104.18"
@@ -757,17 +763,32 @@ gpu_do_boot(char *out, size_t len, size_t *o)
 
 	/*
 	 * Exact RGXStart staged soft-reset & bus/SLC/MIPS sequence from G510 android_a.Image
-	 * (BVNC 22.87.104.18): hold reset -> release SLC/MMU/GARTEN -> release core while holding
-	 * MIPS bit 32 -> configure SLC, AXI_ACE_LITE, BIF_CAT_BASE0, MIPS remaps -> release MIPS.
+	 * (BVNC 22.87.104.18, Series8XE):
+	 *   1. Disable RGX_CR_SYS_BUS_SECURE (0xa100 = 0) — hardware default is 1, which silently
+	 *      drops non-secure writes to SOFT_RESET, MIPS_WRAPPER_CFG, and MIPS_REMAP*.
+	 *   2. Series8XE 2-register SOFT_RESET (0x100) + SOFT_RESET2 (0x108) staged release,
+	 *      holding only MIPS bit 32 in reset while configuring SLC/BIF/MIPS.
+	 *   3. Configure SLC (0x3828/0x3800), AXI_ACE_LITE, BIF_CAT_BASE0, MIPS_WRAPPER_CFG
+	 *      (0x1cf80 -> Rogue regs at MIPS 0xcf800000), MIPS_REMAP1/2/3/5, GARTEN_WRAPPER_CFG=0.
+	 *   4. Release MIPS reset and verify boot_sync (bootdata+0x104 == 1) & MIPS_DEBUG_STATUS.
 	 */
-	rgx_wr64(RGX_CR_SOFT_RESET, 0x00e7fffffffffc3dULL);
+	wr32(RGX_BASE + RGX_CR_SYS_BUS_SECURE, 0u);
+	(void)rd32(RGX_BASE + RGX_CR_SYS_BUS_SECURE);
+
+	rgx_wr64(RGX_CR_SOFT_RESET, 0x000001f860000000ULL);
 	(void)rgx_rd64(RGX_CR_SOFT_RESET);
-	rgx_wr64(RGX_CR_SOFT_RESET, 0x00e7fe071ffffc3dULL);
-	(void)rgx_rd64(RGX_CR_SOFT_RESET);
-	rgx_wr64(RGX_CR_SOFT_RESET, 0x0000000100000000ULL);
+	rgx_wr64(RGX_CR_SOFT_RESET, 0x000001f968114800ULL);
+	rgx_wr64(RGX_CR_SOFT_RESET2, 0x207ULL);
+	(void)rgx_rd64(RGX_CR_SOFT_RESET2);
+	rgx_wr64(RGX_CR_SOFT_RESET, 0x000001f960000000ULL);
+	rgx_wr64(RGX_CR_SOFT_RESET2, 0ULL);
+	(void)rgx_rd64(RGX_CR_SOFT_RESET2);
+	rgx_wr64(RGX_CR_SOFT_RESET, 0x0000000100000000ULL); /* hold only MIPS bit 32 */
 	(void)rgx_rd64(RGX_CR_SOFT_RESET);
 
-	rgx_wr64(0x0bb8u, 0ULL);                                /* RGX_CR_SLC_CTRL_BYPASS */
+	rgx_wr64(RGX_CR_SLC_CTRL_BYPASS, 0ULL);
+	rgx_wr64(RGX_CR_SLC_CTRL_MISC, 0x00200001ULL);
+	rgx_wr64(0x0bb8u, 0ULL);                                /* RGX_CR_SLC_CTRL_BYPASS (legacy) */
 	wr32(RGX_BASE + 0x0bf8u, 1u);                           /* RGX_CR_BIF_CTRL */
 	rgx_wr64(RGX_CR_AXI_ACE_LITE_CFG, 0x000000008882af00ULL);
 
@@ -786,7 +807,7 @@ gpu_do_boot(char *out, size_t len, size_t *o)
 	rgx_wr64(RGX_CR_MIPS_REMAP3_CFG2, ec | 0xcULL);
 	rgx_wr64(0x1200u, pt_pa & 0xfffffff000ULL);             /* RGX_CR_BIF_CAT_BASE0 */
 	rgx_wr64(0x30f0u, pt_pa & 0xfffffff000ULL);             /* RGX_CR_MIPS_GARTEN_CAT_BASE */
-	rgx_wr64(RGX_CR_GARTEN_WRAPPER_CFG, 0x0000070000000000ULL); /* RGXStart 0x5f0fa8: 0x0b50 */
+	rgx_wr64(RGX_CR_GARTEN_WRAPPER_CFG, 0ULL);              /* RGXStart 0x571480: GARTEN_IDLE = MIPS */
 	wr32(RGX_BASE + RGX_CR_MIPS_WRAPPER_NMI, 0u);
 	__builtin_arm_dsb(0xf);
 	delay(32);
@@ -803,7 +824,7 @@ gpu_do_boot(char *out, size_t len, size_t *o)
 	g_mips_started = true;
 	delay(50000);
 
-	/* liveness: count modified words in g_data[0..0x2000) and check exception flag at 0xbfc01104 */
+	/* liveness: count modified words in g_data[0..0x2000) and check boot_sync at 0xbfc01104 */
 	g510_gpu_dma_flush(FW_CODE_SIZE, FW_DATA_SIZE);
 	uint32_t changed_words = 0;
 	if (pre_data != NULL) {
@@ -815,13 +836,16 @@ gpu_do_boot(char *out, size_t len, size_t *o)
 		}
 		kfree_data(pre_data, 0x2000u);
 	}
-	uint32_t fault = le32(bootdata + 0x104u);
+	uint32_t boot_sync = le32(bootdata + 0x104u);
+	uint32_t dbg_fault = rd32(RGX_BASE + RGX_CR_MIPS_DEBUG_FAULT);
+	uint64_t dbg_sta = rgx_rd64(RGX_CR_MIPS_DEBUG_STATUS);
 	SAY("gpu boot: %u segments, %u PTEs, code pa 0x%llx data pa 0x%llx pt pa 0x%llx\n", loaded, ptes,
 	    (unsigned long long)page_pa(g_code), (unsigned long long)page_pa(g_data), (unsigned long long)page_pa(g_pt));
-	SAY("gpu boot: SOFT_RESET released; TIMER 0x%llx -> 0x%llx, MIPS_EXC 0x%016llx, EVENT 0x%08x, fault=%u (%s), changed_words=%u, data+0x400=0x%08x\n",
+	SAY("gpu boot: SYS_BUS_SECURE=%u, TIMER 0x%llx -> 0x%llx, CLK_STA=0x%016llx, boot_sync=%u, DBG_FAULT=0x%08x, DBG_STA=0x%016llx, changed_words=%u\n",
+	    rd32(RGX_BASE + RGX_CR_SYS_BUS_SECURE),
 	    (unsigned long long)t0, (unsigned long long)rgx_rd64(RGX_CR_TIMER),
-	    (unsigned long long)rgx_rd64(RGX_CR_MIPS_EXC_STATUS), rd32(RGX_BASE + RGX_CR_EVENT_STATUS),
-	    fault, fault == 0 ? "NO EXCEPTION" : "EXCEPTION", changed_words, le32(g_data + 0x400u));
+	    (unsigned long long)rgx_rd64(RGX_CR_CLK_STATUS),
+	    boot_sync, dbg_fault, (unsigned long long)dbg_sta, changed_words);
 }
 
 static void

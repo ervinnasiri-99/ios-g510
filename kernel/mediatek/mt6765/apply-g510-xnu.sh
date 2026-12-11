@@ -1805,6 +1805,36 @@ wftxt_subs = [
         '\t\tsrc = "fallback(zero)";\n'
         '\t}',
     ),
+    # MT6765G soc1_0 (CONNAC 1.0 / MT6631) hardware prepends a 16-byte RXD (4 DW), not MT6781's 20-byte RXD (5 DW).
+    # Live Boot #22 RX1 capture proved DOWNLOAD_CONFIG reply is 28 B: 16-byte RXD + 12-byte WIFI_EVENT (EID=0x01, seq=1, status=0).
+    (
+        '\t\tuint8_t *e = ev + 20;\n\t\tif (got >= 32 && e[4] == 1 && e[5] == seq) {',
+        '\t\tuint8_t *e = ev + 16;\n\t\tif (got >= 28 && e[4] == 1 && e[5] == seq) {',
+    ),
+    (
+        '\tif (n < 20) {\n\t\treturn 0;\n\t}\n\tuint16_t ptype = (uint16_t)(b[2] | b[3] << 8);\n\tif ((ptype & 0xe00f) == 0xe000) {\n\t\treturn n >= 32 ? PKT_EVENT : 0;\n\t}',
+        '\tif (n < 16) {\n\t\treturn 0;\n\t}\n\tuint16_t ptype = (uint16_t)(b[2] | b[3] << 8);\n\tif ((ptype & 0xe00f) == 0xe000) {\n\t\treturn n >= 28 ? PKT_EVENT : 0;\n\t}',
+    ),
+    (
+        '\tuint32_t off = 20 + ((ptype & (1u << 12)) ? 16 : 0) + ((ptype & (1u << 9)) ? 16 : 0) +',
+        '\tuint32_t off = 16 + ((ptype & (1u << 12)) ? 16 : 0) + ((ptype & (1u << 9)) ? 16 : 0) +',
+    ),
+    (
+        '\tuint32_t g3 = 20 + ((ptype & (1u << 12)) ? 16 : 0) + ((ptype & (1u << 9)) ? 16 : 0) + ((ptype & (1u << 10)) ? 8 : 0);',
+        '\tuint32_t g3 = 16 + ((ptype & (1u << 12)) ? 16 : 0) + ((ptype & (1u << 9)) ? 16 : 0) + ((ptype & (1u << 10)) ? 8 : 0);',
+    ),
+    (
+        '\t\tuint8_t *e = ev + 20;\n\t\tif (eid != 0 && e[4] == eid) {',
+        '\t\tuint8_t *e = ev + 16;\n\t\tif (eid != 0 && e[4] == eid) {',
+    ),
+    (
+        '\tif (n < 36) {\n\t\tsay("cap: no NIC_CAPABILITY_V2 event\\n");\n\t\treturn o;\n\t}\n\tuint8_t *b = ev + 20 + 12;\n\tuint32_t count = b[0] | b[1] << 8, off = 4, end = (uint32_t)MIN(n, (int)sizeof(ev)) - 32;',
+        '\tif (n < 32) {\n\t\tsay("cap: no NIC_CAPABILITY_V2 event\\n");\n\t\treturn o;\n\t}\n\tuint8_t *b = ev + 16 + 12;\n\tuint32_t count = b[0] | b[1] << 8, off = 4, end = (uint32_t)MIN(n, (int)sizeof(ev)) - 28;',
+    ),
+    (
+        '\tconst uint8_t *e = ev + 20, *d = ev + 32;\n\twl.events++;\n\tswitch (e[4]) {\n\tcase EID_SCAN_DONE:\n\t\tif (wl.scanBusy && got >= 38 && d[0] == wl.scanSeq) {',
+        '\tconst uint8_t *e = ev + 16, *d = ev + 28;\n\twl.events++;\n\tswitch (e[4]) {\n\tcase EID_SCAN_DONE:\n\t\tif (wl.scanBusy && got >= 34 && d[0] == wl.scanSeq) {',
+    ),
 ]
 
 for old_s, new_s in wftxt_subs:
