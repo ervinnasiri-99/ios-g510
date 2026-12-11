@@ -48,7 +48,7 @@ D22AP_ADT="$OUT_K/d22ap.adt" python3 "$MKADT_WORK" "$OUT_K/g510.adt" \
   --ufs --audio --haptics
 rm -f "$MKADT_WORK"
 
-CMDLINE="debug=0x8 keepsyms=1 -noprogress vm_compressor=2 wdt=-1 wdt_test=no_user_checkin amfi_get_out_of_my_way=1 unentitled_ios_sim_launch=1 launchd_unsecure_cache=1 ignition_level=1 -no_slto_panic cpus=8 rd=ufsroot0 mp_ufsroot=iosroot mp_ufsrw=1 mp_rootrw=1 mp_bootrec=1 mp_bootrec_nowrite=1 mp_mem4g=1 mp_fb_letterbox=9999 mp_fb_duty=100 mp_fb_flip=1 mp_fb_onelayer=1 mp_fb_bloff=1 mp_fb_blmin=80 mp_fb_noconsole=1 mp_touch=0 mp_cpufreq=1 mp_gpu=0 mp_scaler=1 mp_usblink_std=0 mp_wifi_emi=0xbe000000 mp_wifi_dma=0xbf000000 mp_wifi_steps=5 mp_bt_steps=2 mp_usblink=3 mp_emmc_log_lba=0x7334000 g510panic=30"
+CMDLINE="debug=0x8 keepsyms=1 -noprogress vm_compressor=2 wdt=-1 wdt_test=no_user_checkin amfi_get_out_of_my_way=1 unentitled_ios_sim_launch=1 launchd_unsecure_cache=1 ignition_level=1 -no_slto_panic cpus=8 rd=ufsroot0 mp_ufsroot=iosroot mp_ufsrw=1 mp_rootrw=1 mp_bootrec=1 mp_bootrec_nowrite=1 mp_mem4g=1 mp_fb_letterbox=9999 mp_fb_duty=100 mp_fb_flip=0 mp_fb_onelayer=1 mp_fb_bloff=1 mp_fb_blmin=80 mp_fb_noconsole=1 mp_touch=0 mp_cpufreq=1 mp_cpufreq_fast=0 mp_gpu=0 mp_scaler=1 mp_usblink_std=0 mp_wifi_emi=0xbe000000 mp_wifi_dma=0xbf000000 mp_wifi_steps=5 mp_bt_steps=2 mp_usblink=3 mp_emmc_log_lba=0x7334000 g510panic=30"
 
 echo "== [4/4] Packing xnu.bin and xnup.bin (g510-shim.Image + xnu.bin) =="
 python3 "$BM/tools/mkpayload.py" "$OUT_K/kernel" "$OUT_K/g510.adt" \

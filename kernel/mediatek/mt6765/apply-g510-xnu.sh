@@ -1641,8 +1641,7 @@ wftxt_subs = [
         '\t(void)rd(CONN_FW_VER);\n'
         '\trmw(0x18002114, 0xffff, 0x0017);\n'
         '\trmw(CONN_XO_1204, 1u << 1, 0);\n'
-        '\trmw(0x18002150, 0x00208001, 0x00208001);\n'
-        '\trmw(0x18004154, 0x2, 0x2);',
+        '\trmw(0x18002150, 0x00208001, 0x00208001);',
     ),
     (
         '\t\tfor (t = 0; t < 41 && !(idle = rd(CONN_MCU_COM_REG0) == CONN_IDLE_MAGIC); t++) {\n'
